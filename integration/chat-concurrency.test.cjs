@@ -54,7 +54,7 @@ async function controlledModel() {
   };
 }
 
-test('每位用户最多同时运行五个聊天，同一聊天的追问等待上一轮提交', async () => {
+test('每位用户最多同时运行五个聊天，同一聊天的追问等待上一轮提交', async (t) => {
   // 独立的 Redis 让测试使用真实的 API 和 Worker 启动模块，同时隔离开发队列。
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
   const redis = docker('run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:8.8.1-alpine');
@@ -78,11 +78,17 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
     await api.init();
     db = api.get(DataSource);
 
+    const events = [];
+    const capture = (message) => events.push(JSON.parse(message));
+    const { JobsService } = apiRequire('./dist/modules/jobs/jobs.service.js');
+    t.mock.method(api.get(JobsService).logger, 'log', capture);
     const { AgentRunProcessor } = workerRequire('./dist/agent-run.processor.js');
     for (let i = 0; i < 2; i++) {
       const app = await NestFactory.createApplicationContext(workerRequire('./dist/app.module.js').AppModule, options);
       workers.push(app);
-      const worker = app.get(AgentRunProcessor).worker;
+      const processor = app.get(AgentRunProcessor);
+      t.mock.method(processor.logger, 'log', capture);
+      const worker = processor.worker;
       assert.ok(worker.concurrency >= 5, '默认 Worker 应允许同一用户同时运行五个聊天');
       // 测试提供八个全局名额，确保能区分个人额度、跨 Worker 共享和全局容量。
       worker.concurrency = 4;
@@ -121,6 +127,10 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
       [sixth, extra, 'A6'],
       [chats[0], followup, 'A1追问'],
     ]) {
+      assert.deepEqual(
+        events.filter((e) => e.job_id === job).map((e) => e.event),
+        ['prompt.queued'],
+      );
       assert.equal(model.histories.has(prompt), false, prompt + ' 提前进入模型');
       const state = await status('甲', chat, job);
       assert.ok(['waiting', 'delayed', 'prioritized'].includes(state), prompt + ' 应在等待，实际为 ' + state);
@@ -128,6 +138,19 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
 
     model.release('A2');
     await waitForModel('A6');
+    model.release('A6');
+    await waitFor(
+      () => events.some((e) => e.job_id === extra && e.event === 'prompt.reply_saved'),
+      '第六个任务应已保存回复',
+    );
+    const trace = events.filter((e) => e.job_id === extra);
+    assert.deepEqual(
+      trace.map((e) => e.event),
+      ['prompt.queued', 'prompt.started', 'prompt.reply_saved'],
+    );
+    assert.ok(trace.every((e) => e.session_id === sixth));
+    assert.ok(trace[1].since_enqueue_ms >= 0);
+    assert.ok(trace[2].execution_ms >= 0);
     assert.equal(model.histories.has('A1追问'), false);
     model.release('A1');
     await waitForModel('A1追问');

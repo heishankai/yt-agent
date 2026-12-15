@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ErrorCode, type Queue } from 'bullmq';
 
 import { AGENT_RUN_QUEUE, PING_JOB_NAME, PROMPT_JOB_NAME, jobSessionId, type PromptJobData } from '@yt-agent/queue';
@@ -21,6 +21,8 @@ function describeFailure(reason?: string): string {
 
 @Injectable()
 export class JobsService {
+  private readonly logger = new Logger(JobsService.name);
+
   constructor(
     @InjectQueue(AGENT_RUN_QUEUE)
     private readonly queue: Queue,
@@ -42,6 +44,7 @@ export class JobsService {
    */
   async submitPrompt(data: PromptJobData) {
     const job = await this.queue.add(PROMPT_JOB_NAME, data);
+    this.logger.log(JSON.stringify({ event: 'prompt.queued', job_id: job.id, session_id: jobSessionId(data) }));
     return { job_id: job.id };
   }
 
@@ -53,6 +56,7 @@ export class JobsService {
     try {
       // Redis 原子地将原任务从 failed 移回等待队列，保留原提问和回复 ID。
       await job.retry('failed');
+      this.logger.log(JSON.stringify({ event: 'prompt.requeued', job_id, session_id }));
     } catch (error) {
       const code = (error as { code?: ErrorCode }).code;
       if (code === ErrorCode.JobNotExist) throw new NotFoundException('任务不存在');

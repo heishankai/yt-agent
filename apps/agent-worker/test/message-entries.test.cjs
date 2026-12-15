@@ -94,7 +94,11 @@ test('空回复失败后用原任务恢复，只保存一次问题和回复', as
   const session = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
   const user = await messages.save({ session_id: session.id, role: 'user', content: '再试一次' });
   const reply_message_id = randomUUID();
+  const events = [];
+  t.mock.method(processor.logger, 'log', (line) => events.push(JSON.parse(line).event));
   const job = {
+    id: '43',
+    timestamp: Date.now(),
     name: 'prompt',
     data: {
       session_id: session.id,
@@ -107,6 +111,7 @@ test('空回复失败后用原任务恢复，只保存一次问题和回复', as
   assert.equal(await messages.countBy({ session_id: session.id }), 1);
   assert.equal(await processor.process(job), '收到');
   assert.equal(await processor.process(job), '收到');
+  assert.deepEqual(events, ['prompt.started', 'prompt.started', 'prompt.reply_saved', 'prompt.reply_reused']);
   const rows = await messages.findBy({ session_id: session.id });
   assert.deepEqual(rows.map((row) => row.id).sort(), [user.id, reply_message_id].sort());
   assert.equal(modelRequests.length, 2);

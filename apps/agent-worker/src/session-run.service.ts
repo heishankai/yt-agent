@@ -20,8 +20,14 @@ interface StoredSession {
 export class SessionRunService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
-  /** 运行一轮对话。相同任务重试时复用已保存的回复。 */
-  async run(session_id: string, reply_message_id: string, prompt: string, user_message_id?: string): Promise<string> {
+  /** 运行一轮对话。取得会话锁和用户名额后通知调用方开始计时；重放已保存的回复时直接返回。 */
+  async run(
+    session_id: string,
+    reply_message_id: string,
+    prompt: string,
+    user_message_id?: string,
+    onStart?: () => void,
+  ): Promise<string> {
     const { runPromptWithSession } = await import('@yt-agent/pi-adapter');
 
     return this.dataSource.transaction(async (tx) => {
@@ -32,6 +38,7 @@ export class SessionRunService {
       if (existing) return existing.content;
 
       await this.reserveUserSlot(tx, session);
+      onStart?.();
       const previous = await this.loadSnapshot(tx, session_id, session);
       const savedCount = previous?.entries.length ?? 0;
       const { text, snapshot, user_entry_id, assistant_entry_id } = await runPromptWithSession(prompt, previous);
