@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["packages/**/*.ts", "packages/**/*.mts", "packages/**/*.cts"],
+  "exclude": ["**/node_modules", "**/dist"]
+}

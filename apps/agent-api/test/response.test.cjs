@@ -1,0 +1,114 @@
+const { before, after, test } = require('node:test');
+const assert = require('node:assert/strict');
+const { NestFactory } = require('@nestjs/core');
+const { FastifyAdapter } = require('@nestjs/platform-fastify');
+const { API_PREFIX } = require('@yt-agent/constants');
+const { AppModule } = require('../dist/app.module.js');
+
+let app;
+
+before(async () => {
+  app = await NestFactory.create(AppModule, new FastifyAdapter(), { logger: false });
+  app.setGlobalPrefix(API_PREFIX);
+  await app.init();
+});
+
+after(async () => {
+  await app?.close();
+});
+
+test('GET /yt-agent/api/health 返回统一成功响应', async () => {
+  const response = await app.inject({ method: 'GET', url: '/yt-agent/api/health' });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), {
+    code: 0,
+    data: { status: 'ok' },
+    message: '操作成功',
+    success: true,
+  });
+});
+
+test('不存在的路由保留 HTTP 404，并返回统一失败响应', async () => {
+  const response = await app.inject({ method: 'GET', url: '/yt-agent/api/missing' });
+
+  assert.equal(response.statusCode, 404);
+  assert.deepEqual(response.json(), {
+    code: 404,
+    data: null,
+    message: 'Cannot GET /yt-agent/api/missing',
+    success: false,
+  });
+});
+
+test('查询不存在的任务时返回业务 404', async () => {
+  const response = await app.inject({
+    method: 'GET',
+    url: `${API_PREFIX}/jobs/no-such-job`,
+  });
+
+  assert.equal(response.statusCode, 404);
+  assert.deepEqual(response.json(), {
+    code: 404,
+    data: null,
+    message: '任务不存在',
+    success: false,
+  });
+});
+
+test('新建聊天后沿当前会话提问，独立读取历史并校验归属', async (t) => {
+  const { randomUUID } = require('node:crypto');
+  const { DataSource } = require('typeorm');
+  const { AgentSession, AgentMessage } = require('@yt-agent/database');
+  const { JobsService } = require('../dist/modules/jobs/jobs.service.js');
+  const db = app.get(DataSource);
+  const base = API_PREFIX + '/sessions';
+  const create = await app.inject({ method: 'POST', url: base });
+  assert.equal(create.statusCode, 201);
+  const session_id = create.json().data.id;
+  const other_id = randomUUID();
+  await db.manager.insert(AgentSession, { id: other_id, tenant_id: randomUUID(), principal_id: randomUUID() });
+  t.after(() =>
+    db.transaction(async (tx) => {
+      await tx.delete(AgentMessage, { session_id });
+      await tx.delete(AgentSession, [session_id, other_id]);
+    }),
+  );
+  const submit = t.mock.method(app.get(JobsService), 'submitPrompt', async () => ({ job_id: 'test-job' }));
+  const stale = await app.inject({
+    method: 'POST',
+    url: base + '/' + session_id + '/runs',
+    payload: { prompt: '旧页面', branch_id: other_id },
+  });
+  assert.equal(stale.statusCode, 400);
+  assert.equal(submit.mock.callCount(), 0);
+  for (const prompt of ['周五那天到货', '到哪了？']) {
+    const run = await app.inject({ method: 'POST', url: base + '/' + session_id + '/runs', payload: { prompt } });
+    assert.equal(run.statusCode, 202, run.body);
+  }
+  const history = await app.inject({ method: 'GET', url: base + '/' + session_id + '/messages' });
+  assert.equal(history.statusCode, 200);
+  assert.deepEqual(
+    history.json().data.map((m) => m.content),
+    ['周五那天到货', '到哪了？'],
+  );
+  for (const [i, msg] of history.json().data.entries()) {
+    const job = submit.mock.calls[i].arguments[0];
+    assert.match(job.reply_message_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(job, {
+      session_id,
+      user_message_id: msg.id,
+      prompt: msg.content,
+      reply_message_id: job.reply_message_id,
+    });
+  }
+  const chats = await app.inject({ method: 'GET', url: base + '/chats' });
+  assert.deepEqual(
+    chats.json().data.filter((c) => c.session_id === session_id),
+    [{ session_id, title: '周五那天到货' }],
+  );
+  assert.equal((await app.inject({ method: 'GET', url: base + '/' + other_id + '/messages' })).statusCode, 404);
+  for (const method of ['GET', 'POST']) {
+    assert.equal((await app.inject({ method, url: base + '/' + session_id + '/branches' })).statusCode, 404);
+  }
+});

@@ -1,0 +1,35 @@
+name: yt-agent
+
+services:
+  redis:
+    image: redis:8.8.1-alpine
+    ports:
+      - '127.0.0.1:6379:6379'
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory-policy', 'noeviction']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: yt_agent
+      POSTGRES_USER: yt_agent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'yt_agent', '-d', 'yt_agent']
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  redis-data:
+  postgres-data:

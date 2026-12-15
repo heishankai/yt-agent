@@ -1,0 +1,141 @@
+import {
+  Controller,
+  Get,
+  Post,
+  UnauthorizedException,
+  Param,
+  Query,
+  ParseUUIDPipe,
+  HttpCode,
+  BadRequestException,
+  HttpStatus,
+  Body,
+} from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { SessionsService } from './sessions.service';
+import { JobsService } from '../jobs/jobs.service';
+
+@Controller('sessions')
+export class SessionsController {
+  constructor(
+    private readonly sessionsService: SessionsService,
+    private readonly jobsService: JobsService,
+  ) {}
+
+  /**
+   * 为当前开发身份创建会话。
+   * @returns 已保存的会话。
+   */
+  @Post()
+  create() {
+    return this.sessionsService.create(this.getOwner());
+  }
+
+  /**
+   * 查询当前开发身份的最近会话。
+   * @returns 最近创建的会话列表。
+   */
+  @Get()
+  list() {
+    return this.sessionsService.list(this.getOwner());
+  }
+
+  /**
+   * 获取侧栏中可直接打开的聊天记录。
+   * @returns 当前用户的聊天列表。
+   */
+  @Get('chats')
+  listChats() {
+    return this.sessionsService.listChats(this.getOwner());
+  }
+
+  /**
+   * 从服务端配置读取本地开发身份。
+   * @returns 当前租户和身份标识。
+   */
+  private getOwner() {
+    const tenant_id = process.env.DEV_TENANT_ID?.trim();
+    const principal_id = process.env.DEV_PRINCIPAL_ID?.trim();
+
+    if (process.env.NODE_ENV === 'production' || !tenant_id || !principal_id) {
+      throw new UnauthorizedException('缺少可用的会话身份');
+    }
+
+    return { tenant_id, principal_id };
+  }
+
+  // 旧页面可能仍把子聊天发往原会话地址，提示刷新以免串聊。
+  private checkLegacyTarget(session_id: string, previousTarget: unknown) {
+    if (
+      previousTarget !== undefined &&
+      (typeof previousTarget !== 'string' || previousTarget.toLowerCase() !== session_id.toLowerCase())
+    ) {
+      throw new BadRequestException('请刷新页面并重新打开目标聊天');
+    }
+  }
+
+  /**
+   * 获取当前身份下的一条会话。
+   * @param session_id 路径中的会话 ID。
+   * @returns 会话详情。
+   */
+  @Get(':session_id')
+  getById(@Param('session_id', ParseUUIDPipe) session_id: string) {
+    return this.sessionsService.getById(session_id, this.getOwner());
+  }
+
+  /**
+   * 保存当前用户的提问，并提交模型任务。
+   * @param session_id 当前选中的会话 ID。
+   * @param prompt 用户输入的问题。
+   * @returns 用于查询模型回复的任务 ID。
+   */
+  @Post(':session_id/runs')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async submitRun(
+    @Param('session_id', ParseUUIDPipe) session_id: string,
+    @Body('prompt') prompt: unknown,
+    @Body('branch_id') previousTarget?: unknown,
+  ) {
+    const owner = this.getOwner();
+    this.checkLegacyTarget(session_id, previousTarget);
+
+    if (typeof prompt !== 'string') {
+      throw new BadRequestException('prompt 不能为空');
+    }
+
+    const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt);
+
+    return this.jobsService.submitPrompt({
+      session_id: message.session_id,
+      prompt: message.content,
+      user_message_id: message.id,
+      reply_message_id: randomUUID(),
+    });
+  }
+
+  /**
+   * 查询当前用户在指定会话中提交的任务。
+   * @param session_id 会话 ID。
+   * @param job_id 提交任务时返回的队列任务 ID。
+   * @returns 任务状态和模型回复。
+   */
+  @Get(':session_id/runs/:job_id')
+  async getRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
+    const session = await this.sessionsService.getById(session_id, this.getOwner());
+    return this.jobsService.getJob(job_id, session.id);
+  }
+
+  @Post(':session_id/runs/:job_id/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async retryRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
+    const session = await this.sessionsService.getById(session_id, this.getOwner());
+    return this.jobsService.retryRun(job_id, session.id);
+  }
+
+  @Get(':session_id/messages')
+  listMessages(@Param('session_id', ParseUUIDPipe) session_id: string, @Query('branch_id') previousTarget?: unknown) {
+    this.checkLegacyTarget(session_id, previousTarget);
+    return this.sessionsService.listMessages(session_id, this.getOwner());
+  }
+}

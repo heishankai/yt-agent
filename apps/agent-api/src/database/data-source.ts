@@ -1,0 +1,26 @@
+import 'reflect-metadata';
+import { DataSource } from 'typeorm';
+import {
+  CreateAgentSessions1797141993326,
+  CreateAgentMessages1797176090085,
+  CreatePiSessionTree1797227390892,
+  LinkMessagesToPiEntries1797228106396,
+  TrackMessageBranch1797230165186,
+  LinearChatSessions1797296400000,
+} from '@yt-agent/database';
+import { databaseOptions } from './options';
+
+/**
+ * 为 TypeORM 命令行注册迁移，与 API 共用 PostgreSQL 连接配置。
+ */
+export const AppDataSource = new DataSource({
+  ...databaseOptions(),
+  migrations: [
+    CreateAgentSessions1797141993326,
+    CreateAgentMessages1797176090085,
+    CreatePiSessionTree1797227390892,
+    LinkMessagesToPiEntries1797228106396,
+    TrackMessageBranch1797230165186,
+    LinearChatSessions1797296400000,
+  ],
+});

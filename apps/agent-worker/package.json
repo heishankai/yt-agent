@@ -1,0 +1,26 @@
+{
+  "name": "@yt-agent/agent-worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsc-watch -p tsconfig.json --onSuccess \"node --env-file-if-exists=../../.env dist/main.js\"",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "test": "pnpm run build && node --env-file-if-exists=../../.env --test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@nestjs/bullmq": "^11.0.5",
+    "@nestjs/common": "^11.2.12",
+    "@nestjs/core": "^11.2.12",
+    "@nestjs/typeorm": "^11.0.3",
+    "@yt-agent/database": "workspace:*",
+    "@yt-agent/pi-adapter": "workspace:*",
+    "@yt-agent/queue": "workspace:*",
+    "bullmq": "^5.81.6",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "typeorm": "~0.3.31"
+  }
+}

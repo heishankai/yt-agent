@@ -1,0 +1,31 @@
+{
+  "name": "@yt-agent/agent-web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "cross-env UMI_ENV=api-dev max dev",
+    "dev:test": "cross-env UMI_ENV=api-test max dev",
+    "build": "cross-env UMI_ENV=api-prod max build",
+    "test": "playwright test",
+    "typecheck": "max setup && tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ant-design/icons": "5.6.1",
+    "@ant-design/pro-components": "2.8.10",
+    "@ant-design/x": "1.6.1",
+    "@umijs/max": "4.6.84",
+    "@yt-agent/constants": "workspace:*",
+    "ahooks": "3.11.0",
+    "antd": "5.29.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "styled-components": "6.6.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "@yt-agent/types": "workspace:*",
+    "cross-env": "7.0.3"
+  }
+}
