@@ -1,3 +1,4 @@
+import { modelConfig } from '@yt-agent/config';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,11 +28,7 @@ export async function runPromptWithSession(
     throw new Error('prompt 不能为空');
   }
 
-  // 沿用当前 .env 里的变量名 MODAL。
-  const { BASE_URL: baseUrl, API_KEY, MODAL: modelId } = process.env;
-  if (!baseUrl || !API_KEY || !modelId) {
-    throw new Error('缺少 BASE_URL、API_KEY 或 MODAL');
-  }
+  const { baseUrl, modelId } = modelConfig();
 
   const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
   const agentDir = join(cwd, 'agent');

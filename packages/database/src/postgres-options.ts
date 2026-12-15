@@ -1,3 +1,4 @@
+import { postgresConfig } from '@yt-agent/config';
 import type { DataSourceOptions } from 'typeorm';
 import { AgentMessage } from './entities/agent/agent-message.entity';
 import { AgentSession } from './entities/agent/agent-session.entity';
@@ -7,18 +8,9 @@ import { AgentSession } from './entities/agent/agent-session.entity';
  * @returns PostgreSQL 连接参数和已注册的业务实体。
  */
 export function postgresOptions() {
-  const password = process.env.POSTGRES_PASSWORD;
-  if (!password) {
-    throw new Error('缺少 PostgreSQL 连接密码，请设置 POSTGRES_PASSWORD');
-  }
-
   return {
     type: 'postgres',
-    host: process.env.POSTGRES_HOST ?? '127.0.0.1',
-    port: Number(process.env.POSTGRES_PORT ?? 5432),
-    username: process.env.POSTGRES_USER ?? 'yt_agent',
-    password,
-    database: process.env.POSTGRES_DB ?? 'yt_agent',
+    ...postgresConfig(),
     entities: [AgentSession, AgentMessage],
     uuidExtension: 'pgcrypto',
     installExtensions: false,

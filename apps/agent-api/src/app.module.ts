@@ -1,8 +1,9 @@
+import { redisConfig } from '@yt-agent/config';
 import { Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { BullModule } from '@nestjs/bullmq';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { AgentMessage, postgresOptions } from '@yt-agent/database';
+import { AgentMessage } from '@yt-agent/database';
 
 import { HttpExceptionFilter } from './common/response/http-exception.filter';
 import { ResponseInterceptor } from './common/response/response.interceptor';
@@ -14,12 +15,8 @@ import { SessionsModule } from './modules/sessions/sessions.module';
 @Module({
   imports: [
     BullModule.forRoot({
-      connection: {
-        host: process.env.REDIS_HOST ?? '127.0.0.1',
-        port: Number(process.env.REDIS_PORT ?? 6379),
-      },
+      connection: redisConfig(),
     }),
-    TypeOrmModule.forRootAsync({ useFactory: postgresOptions }),
     TypeOrmModule.forFeature([AgentMessage]),
     HealthModule,
     JobsModule,

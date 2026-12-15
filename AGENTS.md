@@ -12,7 +12,7 @@
 - TypeScript 业务字段、HTTP 数据、队列载荷和数据库列统一使用 `snake_case`，例如 `session_id`、`tenant_id`。方法名沿用项目的 `camelCase`。
 - 调整接口或任务字段时，同步修改生产方、消费方和对应测试；考虑队列中已存在的任务。
 - 修改数据库结构时，在 `packages/database/src/migrations` 新增迁移并同步实体。已执行的迁移保留原始定义。
-- 在工作区根目录使用 `package.json` 指定版本的 pnpm。依赖变动与 `pnpm-lock.yaml` 一起提交。本地凭据使用忽略的 `.env`。
+- 在工作区根目录使用 `package.json` 指定版本的 pnpm。依赖变动与 `pnpm-lock.yaml` 一起提交。首次本地启动前，将根目录的 `.env.example` 复制为 `.env`，填写数据库密码与模型密钥。后端连接参数在 `packages/config` 校验；模型 ID 沿用变量名 `MODAL`。
 
 ## 验证命令
 

@@ -15,6 +15,7 @@
     "@nestjs/core": "^11.2.12",
     "@nestjs/platform-fastify": "^11.2.12",
     "@nestjs/typeorm": "^11.0.3",
+    "@yt-agent/config": "workspace:*",
     "@yt-agent/constants": "workspace:*",
     "@yt-agent/database": "workspace:*",
     "@yt-agent/queue": "workspace:*",

@@ -1,12 +1,10 @@
+import { modelConfig } from '@yt-agent/config';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPiSession } from '@yt-agent/pi-adapter';
 
-const { BASE_URL, API_KEY, MODAL: modelId } = process.env;
-if (!BASE_URL || !API_KEY || !modelId) {
-  throw new Error('缺少 BASE_URL、API_KEY 或 MODAL');
-}
+const { baseUrl, modelId } = modelConfig();
 
 const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-model-'));
 const agentDir = join(cwd, 'agent');
@@ -17,7 +15,7 @@ try {
   // Pi 从环境变量读取密钥，临时文件里只保存变量名。
   const providers = {
     dashscope: {
-      baseUrl: BASE_URL,
+      baseUrl,
       api: 'openai-completions',
       apiKey: '$API_KEY',
       models: [{ id: modelId }],

@@ -56,6 +56,9 @@ importers:
       '@nestjs/typeorm':
         specifier: ^11.0.3
         version: 11.0.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@0.3.31(ioredis@5.11.1)(pg@8.23.1))
+      '@yt-agent/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@yt-agent/constants':
         specifier: workspace:*
         version: link:../../packages/constants
@@ -151,6 +154,9 @@ importers:
       '@nestjs/typeorm':
         specifier: ^11.0.3
         version: 11.0.3(@nestjs/common@11.2.12(class-transformer@0.5.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.12(@nestjs/common@11.2.12(class-transformer@0.5.1)(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2))(reflect-metadata@0.2.2)(rxjs@7.8.2)(typeorm@0.3.31(ioredis@5.11.1)(pg@8.23.1))
+      '@yt-agent/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       '@yt-agent/database':
         specifier: workspace:*
         version: link:../../packages/database
@@ -180,10 +186,15 @@ importers:
 
   packages/ai: {}
 
+  packages/config: {}
+
   packages/constants: {}
 
   packages/database:
     dependencies:
+      '@yt-agent/config':
+        specifier: workspace:*
+        version: link:../config
       typeorm:
         specifier: ~0.3.31
         version: 0.3.31(ioredis@5.11.1)(pg@8.23.1)
@@ -193,6 +204,9 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.6)(google-auth-library@10.9.1)(ws@8.23.1)
+      '@yt-agent/config':
+        specifier: workspace:*
+        version: link:../config
 
   packages/queue: {}
 

@@ -2,7 +2,20 @@
   "extends": ["//"],
   "tasks": {
     "dev": {
-      "interruptible": true
+      "interruptible": true,
+      "passThroughEnv": [
+        "POSTGRES_*",
+        "REDIS_HOST",
+        "REDIS_PORT",
+        "PORT",
+        "DEV_TENANT_ID",
+        "DEV_PRINCIPAL_ID",
+        "NODE_ENV"
+      ]
+    },
+    "test": {
+      "env": ["POSTGRES_*", "REDIS_HOST", "REDIS_PORT", "PORT", "DEV_TENANT_ID", "DEV_PRINCIPAL_ID", "NODE_ENV"],
+      "cache": false
     }
   }
 }

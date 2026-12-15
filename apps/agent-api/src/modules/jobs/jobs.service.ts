@@ -8,7 +8,12 @@ function describeFailure(reason?: string): string {
   if (reason === '模型返回了空文本' || reason === '模型未返回助手消息') {
     return '模型未返回回复内容，请稍后再试。';
   }
-  if (reason === '缺少 BASE_URL、API_KEY 或 MODAL' || reason?.startsWith('Pi 未选中配置的模型：')) {
+  if (
+    reason === '缺少 BASE_URL、API_KEY 或 MODAL' ||
+    /^请设置环境变量 (?:BASE_URL|API_KEY|MODAL)$/.test(reason ?? '') ||
+    reason?.startsWith('BASE_URL 必须是') ||
+    reason?.startsWith('Pi 未选中配置的模型：')
+  ) {
     return '模型配置异常，请联系管理员检查配置。';
   }
   return '本次任务未能完成，请稍后再试。';

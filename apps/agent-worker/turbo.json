@@ -2,7 +2,12 @@
   "extends": ["//"],
   "tasks": {
     "dev": {
-      "interruptible": true
+      "interruptible": true,
+      "passThroughEnv": ["POSTGRES_*", "REDIS_HOST", "REDIS_PORT", "BASE_URL", "API_KEY", "MODAL"]
+    },
+    "test": {
+      "env": ["POSTGRES_*", "REDIS_HOST", "REDIS_PORT", "BASE_URL", "API_KEY", "MODAL"],
+      "cache": false
     }
   }
 }
