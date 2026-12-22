@@ -7,6 +7,7 @@ import {
   LinkMessagesToPiEntries1797228106396,
   TrackMessageBranch1797230165186,
   LinearChatSessions1797296400000,
+  ChatRunLease1797350677000,
 } from '@yt-agent/database';
 import { databaseOptions } from './options';
 
@@ -22,5 +23,6 @@ export const AppDataSource = new DataSource({
     LinkMessagesToPiEntries1797228106396,
     TrackMessageBranch1797230165186,
     LinearChatSessions1797296400000,
+    ChatRunLease1797350677000,
   ],
 });

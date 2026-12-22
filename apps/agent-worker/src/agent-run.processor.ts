@@ -1,79 +1,117 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { DelayedError, type Job } from 'bullmq';
+import { workerConfig } from '@yt-agent/config';
 import { AGENT_RUN_QUEUE, PING_JOB_NAME, PROMPT_JOB_NAME, jobSessionId, type PromptJobData } from '@yt-agent/queue';
 
-import { ChatCapacityBusy, SessionRunService } from './session-run.service';
+import { ChatCapacityBusy } from './chat-lease';
+import { ReplyPublisher } from './reply-stream';
+import { SessionRunService } from './session-run.service';
+
+type AgentJob = Job<Partial<PromptJobData>>;
+const CAPACITY_RETRY_MS = 1000;
 
 // 单个进程可同时等待多个模型请求；每位用户的名额由数据库跨进程统一管理。
-@Processor(AGENT_RUN_QUEUE, { concurrency: 8 })
+@Processor(AGENT_RUN_QUEUE, { concurrency: workerConfig().concurrency })
 export class AgentRunProcessor extends WorkerHost {
-  constructor(private readonly sessionRuns: SessionRunService) {
+  constructor(
+    private readonly sessionRuns: SessionRunService,
+    private readonly replies: ReplyPublisher,
+  ) {
     super();
   }
 
   private readonly logger = new Logger(AgentRunProcessor.name);
 
-  async process(job: Job<Partial<PromptJobData>>, token?: string): Promise<string> {
+  /**
+   * 分派队列任务，名额暂满时交还 BullMQ 等待重试。
+   * @param job 当前任务。
+   * @param token BullMQ 用于移动任务的锁令牌。
+   * @returns 健康检查结果或本轮最终回复。
+   * @throws 未知任务、执行失败或任务被移入延迟队列时抛出。
+   */
+  async process(job: AgentJob, token?: string): Promise<string> {
     switch (job.name) {
       case PING_JOB_NAME:
         this.logger.log(`收到 ping 任务，任务 ID：${job.id}`);
         return 'pong';
 
       case PROMPT_JOB_NAME:
-        return this.processPrompt(job, token);
+        try {
+          return await this.processPrompt(job);
+        } catch (error) {
+          if (!(error instanceof ChatCapacityBusy)) throw error;
+          await job.moveToDelayed(Date.now() + CAPACITY_RETRY_MS, token);
+          throw new DelayedError();
+        }
 
       default:
         throw new Error(`未知任务：${job.name}`);
     }
   }
 
-  /** 记录从首次入队到获准执行的耗时，以及从恢复上下文到提交回复的执行耗时。 */
-  private async processPrompt(job: Job<Partial<PromptJobData>>, token?: string): Promise<string> {
+  /**
+   * 会话任务带上预览回调，旧版独立任务继续直接调用模型。
+   * @param job 已确认任务名为 prompt 的任务。
+   * @returns 已生成或从数据库复用的助手回复。
+   * @throws 提问为空或模型调用失败时抛出。
+   */
+  private async processPrompt(job: AgentJob): Promise<string> {
     const { prompt, reply_message_id, user_message_id } = job.data ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('prompt 不能为空');
 
     const session_id = jobSessionId(job.data);
+    const trace = this.trackPrompt(job, session_id);
+    if (!session_id || !reply_message_id) {
+      trace.start();
+      const { runPrompt } = await import('@yt-agent/pi-adapter');
+      const text = await runPrompt(prompt);
+      trace.finish('prompt.finished');
+      return text;
+    }
+
+    const stream = job.attemptsStarted > 0 ? this.replies.open(reply_message_id, job.attemptsStarted) : undefined;
+    let text: string;
+    try {
+      text = await this.sessionRuns.run(
+        session_id,
+        reply_message_id,
+        prompt,
+        user_message_id,
+        trace.start,
+        stream?.write,
+      );
+    } finally {
+      // 最后一批预览先发完，再让 BullMQ 将任务标记为完成。
+      await stream?.flush();
+    }
+    trace.finish('prompt.reply_saved');
+    return text;
+  }
+
+  /**
+   * 分别记录排队与执行耗时。复用已有回复时未调用 start，单独记录复用事件。
+   * @param job 用于读取入队时间和任务 ID。
+   * @param session_id 会话 ID，旧版独立任务可以没有。
+   * @returns 本轮独立的计时回调。
+   */
+  private trackPrompt(job: AgentJob, session_id?: string) {
     const ids = { job_id: job.id, session_id };
     let startedAt: number | undefined;
-    const onStart = () => {
-      startedAt = performance.now();
-      this.logger.log(
-        JSON.stringify({
-          event: 'prompt.started',
-          ...ids,
-          since_enqueue_ms: Math.max(0, Date.now() - job.timestamp),
-        }),
-      );
+    return {
+      start: () => {
+        startedAt = performance.now();
+        const since_enqueue_ms = Math.max(0, Date.now() - job.timestamp);
+        this.logger.log(JSON.stringify({ event: 'prompt.started', ...ids, since_enqueue_ms }));
+      },
+      finish: (event: 'prompt.finished' | 'prompt.reply_saved') => {
+        if (startedAt === undefined) {
+          this.logger.log(JSON.stringify({ event: 'prompt.reply_reused', ...ids }));
+          return;
+        }
+        const execution_ms = Math.round(performance.now() - startedAt);
+        this.logger.log(JSON.stringify({ event, ...ids, execution_ms }));
+      },
     };
-
-    let text: string;
-    if (session_id && reply_message_id) {
-      try {
-        text = await this.sessionRuns.run(session_id, reply_message_id, prompt, user_message_id, onStart);
-      } catch (error) {
-        if (!(error instanceof ChatCapacityBusy)) throw error;
-        await job.moveToDelayed(Date.now() + 1000, token);
-        throw new DelayedError();
-      }
-    } else {
-      // 独立任务和升级前没有回复 ID 的任务沿用直接调用模型的路径。
-      onStart();
-      const { runPrompt } = await import('@yt-agent/pi-adapter');
-      text = await runPrompt(prompt);
-    }
-
-    if (startedAt === undefined) {
-      this.logger.log(JSON.stringify({ event: 'prompt.reply_reused', ...ids }));
-    } else {
-      this.logger.log(
-        JSON.stringify({
-          event: session_id && reply_message_id ? 'prompt.reply_saved' : 'prompt.finished',
-          ...ids,
-          execution_ms: Math.round(performance.now() - startedAt),
-        }),
-      );
-    }
-    return text;
   }
 }

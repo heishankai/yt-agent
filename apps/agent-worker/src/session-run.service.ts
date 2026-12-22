@@ -1,58 +1,126 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { workerConfig } from '@yt-agent/config';
 import { AgentMessage } from '@yt-agent/database';
-import type { PiSessionSnapshot } from '@yt-agent/pi-adapter' with { 'resolution-mode': 'import' };
+import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
+  'resolution-mode': 'import',
+};
 import { DataSource, type EntityManager, IsNull } from 'typeorm';
 
-const MAX_ACTIVE_CHATS_PER_USER = 5;
+import { ChatCapacityBusy, ChatLease } from './chat-lease';
 
-/** 让队列稍后再试；当前任务尚未开始调用模型。 */
-export class ChatCapacityBusy extends Error {}
+/**
+ * 沿用 Pi 适配器的返回类型，避免在 Worker 重复定义节点字段。
+ */
+type PromptResult = Awaited<ReturnType<typeof runPromptWithSession>>;
 
+/**
+ * 本轮对话在业务数据库中的标识。
+ */
+interface TurnIds {
+  // 续聊时读取上下文的会话 ID。
+  session_id: string;
+  // API 在入队前为本轮回复预留的 ID，重试时保持不变。
+  reply_message_id: string;
+  // API 已保存的提问 ID。旧任务可能没有这个字段。
+  user_message_id: string | undefined;
+}
+
+/**
+ * 锁定会话时读取的归属信息和 Pi 续聊位置。
+ */
 interface StoredSession {
+  // 会话所属租户。
   tenant_id: string;
+  // 租户内的用户标识。
   principal_id: string;
+  // 首轮成功提交后保存的 Pi 会话头。
   pi_header: PiSessionSnapshot['header'] | null;
+  // 上一轮结束时的 Pi 节点 ID。
   leaf_entry_id: string | null;
 }
 
+/**
+ * 协调同一会话的执行顺序，并在一次事务内保存 Pi 上下文和聊天消息。
+ */
 @Injectable()
 export class SessionRunService {
+  private readonly logger = new Logger(SessionRunService.name);
+  private readonly userLimit = workerConfig().max_active_chats_per_user;
+
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
-  /** 运行一轮对话。取得会话锁和用户名额后通知调用方开始计时；重放已保存的回复时直接返回。 */
+  /**
+   * 运行一轮对话。重复投递的任务直接复用已保存的回复。
+   * @param session_id 已校验归属的会话 ID。
+   * @param reply_message_id 本轮预留的助手回复 ID。
+   * @param prompt 用户本轮提问。
+   * @param user_message_id 已保存的用户消息 ID，旧任务可省略。
+   * @param onStart 取得执行名额后通知调用方开始计时。
+   * @param onTextDelta 按生成顺序接收本轮新增的正文片段。
+   * @returns 已保存的助手回复正文。
+   * @throws 会话忙或用户名额已满时抛出 ChatCapacityBusy。模型或数据库出错时事务回滚。
+   */
   async run(
     session_id: string,
     reply_message_id: string,
     prompt: string,
     user_message_id?: string,
     onStart?: () => void,
+    onTextDelta?: (delta: string) => void,
   ): Promise<string> {
     const { runPromptWithSession } = await import('@yt-agent/pi-adapter');
+    const ids = { session_id, reply_message_id, user_message_id };
 
-    return this.dataSource.transaction(async (tx) => {
-      // 持锁到本轮提交，避免两个任务同时从同一个位置续聊。
+    const lease = new ChatLease(this.dataSource, session_id);
+
+    const prepared = await this.dataSource.transaction(async (tx) => {
       const session = await this.lockSession(tx, session_id);
-      const replyKey = { session_id, id: reply_message_id, role: 'assistant' as const };
-      const existing = await tx.findOne(AgentMessage, { select: { content: true }, where: replyKey });
+      const existing = await this.findReply(tx, ids);
       if (existing) return existing.content;
-
-      await this.reserveUserSlot(tx, session);
-      onStart?.();
-      const previous = await this.loadSnapshot(tx, session_id, session);
-      const savedCount = previous?.entries.length ?? 0;
-      const { text, snapshot, user_entry_id, assistant_entry_id } = await runPromptWithSession(prompt, previous);
-
-      await this.saveSnapshot(tx, session_id, snapshot, savedCount);
-      if (user_message_id !== undefined) {
-        await this.linkUserMessage(tx, session_id, user_message_id, user_entry_id);
-      }
-      await tx.insert(AgentMessage, { ...replyKey, content: text, pi_entry_id: assistant_entry_id });
-      return text;
+      await lease.acquire(tx, session.tenant_id, session.principal_id, this.userLimit);
+      return session;
     });
+    if (typeof prepared === 'string') return prepared;
+
+    try {
+      // 执行权已提交，读取历史后立即归还连接。模型等待期间仅在续期时访问数据库。
+      const { result, savedCount } = await lease.whileActive(async (signal) => {
+        onStart?.();
+        const previous = await this.loadSnapshot(session_id, prepared);
+        const savedCount = previous?.entries.length ?? 0;
+        const logFirstDelta = this.createFirstDeltaLogger(ids);
+        const result = await runPromptWithSession(
+          prompt,
+          previous,
+          (delta) => {
+            logFirstDelta(delta);
+            onTextDelta?.(delta);
+          },
+          signal,
+        );
+        return { result, savedCount };
+      });
+
+      await this.dataSource.transaction(async (tx) => {
+        await lease.finish(tx, prepared.leaf_entry_id);
+        await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
+        await this.saveMessages(tx, ids, result);
+      });
+      return result.text;
+    } catch (error) {
+      await lease.release();
+      throw error;
+    }
   }
 
-  /** 同一聊天已有任务持锁时立即返回队列，避免占用 Worker 等待数据库。 */
+  /**
+   * 在申请执行权的短事务中锁住会话行，确保续聊位置和幂等检查一致。
+   * @param tx 本轮事务。
+   * @param session_id 目标会话 ID。
+   * @returns 会话归属和上次续聊位置。
+   * @throws 会话被占用时抛出 ChatCapacityBusy，会话不存在时直接报错。
+   */
   private async lockSession(tx: EntityManager, session_id: string): Promise<StoredSession> {
     const [session] = await tx.query<StoredSession[]>(
       `SELECT tenant_id, principal_id, pi_header, leaf_entry_id
@@ -61,39 +129,35 @@ export class SessionRunService {
     );
     if (session) return session;
 
+    // SKIP LOCKED 会跳过已锁定的行，再查一次才能区分占用和不存在。
     const rows = await tx.query('SELECT 1 FROM agent.sessions WHERE id = $1', [session_id]);
     if (rows.length === 0) throw new Error('会话不存在');
     throw new ChatCapacityBusy();
   }
 
   /**
-   * 每个租户下的用户有五个执行名额，所有 Worker 竞争同一组事务锁。
-   * 只取第一个可用名额。提交、回滚或数据库连接断开都会释放它。
+   * 在占用用户名额前检查本轮是否已经提交，避免重试时重复调用模型。
+   * @param tx 本轮事务。
+   * @param ids 本轮会话和消息 ID。
+   * @returns 已保存的助手回复，尚未提交时返回 null。
    */
-  private async reserveUserSlot(tx: EntityManager, { tenant_id, principal_id }: StoredSession): Promise<void> {
-    const slots = await tx.query(
-      `SELECT slot FROM generate_series(1, $3::int) AS slots(slot)
-       WHERE pg_try_advisory_xact_lock(hashtextextended(
-         jsonb_build_array('yt-agent.chat', $1::text, $2::text, slot)::text, 0
-       ))
-       LIMIT 1`,
-      [tenant_id, principal_id, MAX_ACTIVE_CHATS_PER_USER],
-    );
-    if (slots.length === 0) throw new ChatCapacityBusy();
+  private findReply(tx: EntityManager, { session_id, reply_message_id }: TurnIds) {
+    return tx.findOne(AgentMessage, {
+      select: { content: true },
+      where: { session_id, id: reply_message_id, role: 'assistant' },
+    });
   }
 
   /**
    * 按写入顺序读取已保存的 Pi 节点，与会话头、续聊位置一起组装成快照。
+   * @param session_id 读取节点所属的会话 ID。
+   * @param session 已获得执行权的会话。
    * @returns 供 Pi 恢复上下文的快照。首轮尚无会话头时返回 undefined。
    */
-  private async loadSnapshot(
-    tx: EntityManager,
-    session_id: string,
-    session: StoredSession,
-  ): Promise<PiSessionSnapshot | undefined> {
+  private async loadSnapshot(session_id: string, session: StoredSession): Promise<PiSessionSnapshot | undefined> {
     if (!session.pi_header) return undefined;
 
-    const rows = await tx.query<{ payload: PiSessionSnapshot['entries'][number] }[]>(
+    const rows = await this.dataSource.query<{ payload: PiSessionSnapshot['entries'][number] }[]>(
       'SELECT payload FROM agent.session_entries WHERE session_id = $1 ORDER BY entry_seq',
       [session_id],
     );
@@ -105,8 +169,38 @@ export class SessionRunService {
   }
 
   /**
+   * 从调用 Pi 前开始计时，每轮只记录首段正文的耗时和长度。
+   * @param ids 用于定位本次回复的会话和消息 ID。
+   * @returns 交给 Pi 的正文回调。
+   */
+  private createFirstDeltaLogger({ session_id, reply_message_id }: TurnIds): (delta: string) => void {
+    // 每轮单独计时，避免同一个 Worker 并发执行时互相干扰。
+    const startedAt = performance.now();
+    let logged = false;
+
+    return (delta) => {
+      if (logged || !delta) return;
+      logged = true;
+
+      this.logger.log(
+        JSON.stringify({
+          event: 'prompt.first_text_delta',
+          session_id,
+          reply_message_id,
+          first_delta_ms: Math.round(performance.now() - startedAt),
+          chars: delta.length,
+        }),
+      );
+    };
+  }
+
+  /**
    * 按原顺序追加本轮新增的 Pi 节点，首次写入会话头，并更新下一轮的起点。
-   * @param savedCount 调用 Pi 前已保存的节点数，用于截取快照中新增的部分。
+   * @param tx 本轮事务。
+   * @param session_id 需要更新的会话 ID。
+   * @param snapshot Pi 返回的完整快照。
+   * @param savedCount 调用 Pi 前已保存的节点数。
+   * @throws 快照缺少续聊位置时中止本轮写入。
    */
   private async saveSnapshot(
     tx: EntityManager,
@@ -136,22 +230,30 @@ export class SessionRunService {
   }
 
   /**
-   * 将 API 已保存的用户提问与 Pi 在本轮生成的用户消息节点关联起来。
-   * @param user_message_id 提问在 agent.messages 中的 ID。
-   * @param user_entry_id 同一条提问在 Pi 会话中的节点 ID。
-   * @throws 未匹配到当前会话中尚待关联的用户消息时抛错，使本轮写入回滚。
+   * 将已有提问关联到 Pi 节点，再用预留的 ID 保存助手回复。
+   * @param tx 与保存快照共用的事务。
+   * @param ids 本轮会话和消息 ID。
+   * @param result Pi 返回的正文和节点信息。
+   * @throws 指定的提问不存在或已关联节点时中止本轮写入。
    */
-  private async linkUserMessage(
-    tx: EntityManager,
-    session_id: string,
-    user_message_id: string,
-    user_entry_id: string,
-  ): Promise<void> {
-    const linked = await tx.update(
-      AgentMessage,
-      { id: user_message_id, session_id, role: 'user', pi_entry_id: IsNull() },
-      { pi_entry_id: user_entry_id },
-    );
-    if (linked.affected !== 1) throw new Error('无法关联本轮用户消息');
+  private async saveMessages(tx: EntityManager, ids: TurnIds, result: PromptResult): Promise<void> {
+    const { session_id, user_message_id, reply_message_id } = ids;
+
+    if (user_message_id !== undefined) {
+      const linked = await tx.update(
+        AgentMessage,
+        { id: user_message_id, session_id, role: 'user', pi_entry_id: IsNull() },
+        { pi_entry_id: result.user_entry_id },
+      );
+      if (linked.affected !== 1) throw new Error('无法关联本轮用户消息');
+    }
+
+    await tx.insert(AgentMessage, {
+      id: reply_message_id,
+      session_id,
+      role: 'assistant',
+      content: result.text,
+      pi_entry_id: result.assistant_entry_id,
+    });
   }
 }

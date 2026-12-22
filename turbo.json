@@ -6,7 +6,15 @@
       "dependsOn": ["^build"],
       "cache": false,
       "persistent": true,
-      "passThroughEnv": ["PORT", "AGENT_API_TARGET", "REDIS_HOST", "REDIS_PORT"]
+      "passThroughEnv": [
+        "PORT",
+        "AGENT_API_TARGET",
+        "REDIS_HOST",
+        "REDIS_PORT",
+        "WORKER_CONCURRENCY",
+        "WORKER_DB_POOL_SIZE",
+        "MAX_ACTIVE_CHATS_PER_USER"
+      ]
     },
     "build": {
       "dependsOn": ["^build"],

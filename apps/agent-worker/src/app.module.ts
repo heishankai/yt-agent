@@ -1,7 +1,8 @@
-import { redisConfig } from '@yt-agent/config';
+import { redisConfig, workerConfig } from '@yt-agent/config';
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { AGENT_RUN_QUEUE } from '@yt-agent/queue';
+import { ReplyPublisher } from './reply-stream';
 import { AgentRunProcessor } from './agent-run.processor';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AgentMessage, postgresOptions } from '@yt-agent/database';
@@ -9,12 +10,12 @@ import { AgentMessage, postgresOptions } from '@yt-agent/database';
 import { SessionRunService } from './session-run.service';
 
 @Module({
-  providers: [AgentRunProcessor, SessionRunService],
+  providers: [AgentRunProcessor, ReplyPublisher, SessionRunService],
   imports: [
     BullModule.forRoot({
       connection: redisConfig(),
     }),
-    TypeOrmModule.forRoot(postgresOptions()),
+    TypeOrmModule.forRoot({ ...postgresOptions(), poolSize: workerConfig().db_pool_size }),
     TypeOrmModule.forFeature([AgentMessage]),
     BullModule.registerQueue({ name: AGENT_RUN_QUEUE }),
   ],

@@ -12,3 +12,4 @@ export { postgresOptions } from './postgres-options';
 export { TrackMessageBranch1797230165186 } from './migrations/1797230165186-TrackMessageBranch';
 
 export { LinearChatSessions1797296400000 } from './migrations/1797296400000-LinearChatSessions';
+export { ChatRunLease1797350677000 } from './migrations/1797350677000-ChatRunLease';

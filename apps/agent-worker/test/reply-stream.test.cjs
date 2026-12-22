@@ -1,0 +1,73 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { createReplyStream } = require('../dist/reply-stream.js');
+
+test('首段立即发出，后续片段按顺序合并，结束前清空缓冲区', async () => {
+  const sent = [];
+  const gate = Promise.withResolvers();
+  const stream = createReplyStream(2, async (packet) => {
+    sent.push(packet);
+    await gate.promise;
+    return 1;
+  });
+  stream.write('第一段');
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ attempt: 2, seq: 0, delta: '第一段' }]);
+  stream.write('第二段');
+  stream.write('第三段');
+  const flush = stream.flush();
+  assert.equal(sent.length, 1);
+  gate.resolve();
+  await flush;
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[1], { attempt: 2, seq: 1, delta: '第二段第三段' });
+});
+
+test('预览发布异常时停止推送，任务本身仍可结束', async () => {
+  let calls = 0;
+  const stream = createReplyStream(1, async () => {
+    calls++;
+    throw new Error('测试断线');
+  });
+  stream.write('你好');
+  await stream.flush();
+  stream.write('再见');
+  await stream.flush();
+  assert.equal(calls, 1);
+});
+
+test('发布较慢时按顺序发送后续批次，重复 flush 不会重复发布', async () => {
+  const first = Promise.withResolvers();
+  const sent = [];
+  const stream = createReplyStream(1, async (packet) => {
+    sent.push(packet);
+    if (packet.seq === 0) await first.promise;
+    return 1;
+  });
+  stream.write('第一批');
+  stream.write('文'.repeat(2048));
+  stream.write('末尾');
+  const pending = Promise.all([stream.flush(), stream.flush()]);
+  assert.equal(sent.length, 1);
+  first.resolve();
+  await pending;
+  assert.deepEqual(
+    sent.map(({ seq, delta }) => [seq, delta]),
+    [
+      [0, '第一批'],
+      [1, '文'.repeat(2048) + '末尾'],
+    ],
+  );
+});
+
+test('待发片段超过缓冲上限时停止预览，不发送残缺的后文', async () => {
+  const sent = [];
+  const stream = createReplyStream(1, async ({ delta }) => sent.push(delta));
+  stream.write('开头');
+  stream.write('文'.repeat(65_536));
+  stream.write('超限');
+  await stream.flush();
+  stream.write('后文');
+  await stream.flush();
+  assert.deepEqual(sent, ['开头']);
+});

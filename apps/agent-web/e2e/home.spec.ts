@@ -332,3 +332,60 @@ test('等待回复时刷新会恢复任务查询，完成后再刷新只显示�
   expect(queries).toBe(lastQuery);
   expect(submissions).toBe(1);
 });
+
+test('实时显示预览，连接中断后只显示数据库中的完整回复', async ({ page }) => {
+  const session_id = 'live-preview';
+  const base = '**/yt-agent/api/sessions';
+  const path = base + '/' + session_id;
+  const job = path + '/runs/46';
+  let complete = false;
+  const answer = { id: 'm2', role: 'assistant', content: '预计周五到货。' };
+  const ok = (data: unknown) => ({ json: { success: true, data } });
+  await page.route(base + '/chats', (route) => route.fulfill(ok([{ session_id, title: '实时预览' }])));
+  await page.route(path + '/messages', (route) => route.fulfill(ok(complete ? [answer] : [])));
+  await page.route(path + '/runs', (route) => route.fulfill(ok({ job_id: '46' })));
+  await page.route(job, (route) => route.fulfill(ok({ state: complete ? 'completed' : 'active' })));
+  // 浏览器解析真实 SSE 帧，响应结束模拟网络中断。
+  await page.route(job + '/stream', (route) =>
+    route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'event: state\ndata: {"state":"active"}\n\nevent: delta\ndata: {"delta":"预计"}\n\nevent: delta\ndata: {"delta":"周五"}\n\n',
+    }),
+  );
+  await page.goto('/');
+  await page.getByLabel('你的问题').fill('什么时候到？');
+  await page.getByLabel('你的问题').press('Enter');
+  await expect(page.getByText('模型正在回复…')).toBeVisible();
+  await expect(page.getByLabel('助手回复预览')).toHaveText('预计周五');
+  complete = true;
+  await expect(page.getByText(answer.content, { exact: true })).toHaveCount(1);
+  await expect(page.getByLabel('助手回复预览')).toHaveCount(0);
+});
+
+test('订阅前已经完成时直接刷新历史，不再发起状态轮询', async ({ page }) => {
+  const session_id = 'finished';
+  const base = '**/yt-agent/api/sessions';
+  const path = base + '/' + session_id;
+  const job = path + '/runs/48';
+  const ok = (data: unknown) => ({ json: { success: true, data } });
+  const answer = { id: 'm2', role: 'assistant', content: '完整结果' };
+  let complete = false;
+  let queries = 0;
+  await page.route(base + '/chats', (route) => route.fulfill(ok([{ session_id, title: '已结束任务' }])));
+  await page.route(path + '/messages', (route) => route.fulfill(ok(complete ? [answer] : [])));
+  await page.route(path + '/runs', (route) => route.fulfill(ok({ job_id: '48' })));
+  await page.route(job, (route) => {
+    queries++;
+    return route.fulfill(ok({ state: 'completed' }));
+  });
+  await page.route(job + '/stream', (route) => {
+    complete = true;
+    return route.fulfill({ contentType: 'text/event-stream', body: 'event: state\ndata: {"state":"completed"}\n\n' });
+  });
+  await page.goto('/');
+  await page.getByLabel('你的问题').fill('什么时候到？');
+  await page.getByLabel('你的问题').press('Enter');
+  await expect(page.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(page.getByText(answer.content, { exact: true })).toHaveCount(1);
+  expect(queries).toBe(0);
+});

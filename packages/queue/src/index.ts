@@ -18,3 +18,21 @@ export interface PromptJobData {
 export function jobSessionId(data?: Partial<PromptJobData> & { branch_id?: string }): string | undefined {
   return data?.session_id ? (data.branch_id ?? data.session_id) : undefined;
 }
+
+export interface ReplyDelta {
+  // BullMQ 每次重新执行都会递增，防止把两次生成的内容拼接在一起。
+  attempt: number;
+  // 当前执行从 0 开始的片段序号。
+  seq: number;
+  // 本次新生成的正文。
+  delta: string;
+}
+
+/**
+ * 用服务端生成的回复 ID 定位实时频道。
+ * @param reply_message_id 本轮预留的助手消息 ID。
+ * @returns Redis Pub/Sub 频道名。
+ */
+export function replyChannel(reply_message_id: string): string {
+  return `yt-agent:reply:${reply_message_id}`;
+}

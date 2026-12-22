@@ -27,3 +27,21 @@ test('模型配置独立校验地址、密钥和模型 ID', () => {
     assert.throws(() => modelConfig({ ...valid, BASE_URL: bad }), /BASE_URL/);
   }
 });
+
+test('Worker 区分单实例容量和用户限额，拒绝无效并发配置', () => {
+  const { workerConfig } = require('../dist');
+  assert.deepEqual(workerConfig({}), { db_pool_size: 10, concurrency: 100, max_active_chats_per_user: 5 });
+  assert.deepEqual(
+    workerConfig({ WORKER_DB_POOL_SIZE: '4', WORKER_CONCURRENCY: '16', MAX_ACTIVE_CHATS_PER_USER: '3' }),
+    {
+      db_pool_size: 4,
+      concurrency: 16,
+      max_active_chats_per_user: 3,
+    },
+  );
+  for (const key of ['WORKER_DB_POOL_SIZE', 'WORKER_CONCURRENCY', 'MAX_ACTIVE_CHATS_PER_USER']) {
+    for (const value of ['', '0', '-1', '1.2', '2e1', '9007199254740992']) {
+      assert.throws(() => workerConfig({ [key]: value }), new RegExp(key));
+    }
+  }
+});

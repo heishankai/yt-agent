@@ -21,6 +21,7 @@
     "@yt-agent/queue": "workspace:*",
     "bullmq": "^5.81.6",
     "class-transformer": "^0.5.1",
+    "ioredis": "5.11.1",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",

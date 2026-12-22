@@ -1,6 +1,8 @@
 import {
   Controller,
   Get,
+  Header,
+  StreamableFile,
   Post,
   UnauthorizedException,
   Param,
@@ -124,6 +126,24 @@ export class SessionsController {
   async getRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
     const session = await this.sessionsService.getById(session_id, this.getOwner());
     return this.jobsService.getJob(job_id, session.id);
+  }
+
+  /**
+   * 订阅当前用户的一轮回复，先校验会话和任务，再打开 SSE 连接。
+   * @param session_id 会话 ID。
+   * @param job_id 提交问题时返回的任务 ID。
+   * @returns 按顺序发送正文预览和任务状态的事件流。
+   * @throws 当前身份无权访问会话或任务时返回 404。
+   */
+  @Get(':session_id/runs/:job_id/stream')
+  @Header('Cache-Control', 'no-store, no-transform')
+  @Header('X-Accel-Buffering', 'no')
+  async streamRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
+    const session = await this.sessionsService.getById(session_id, this.getOwner());
+    const stream = await this.jobsService.openRunStream(job_id, session.id);
+
+    // 项目的全局响应拦截器会直接放行 StreamableFile，保留原始 SSE 格式。
+    return new StreamableFile(stream, { type: 'text/event-stream; charset=utf-8' });
   }
 
   @Post(':session_id/runs/:job_id/retry')

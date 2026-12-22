@@ -1,0 +1,105 @@
+import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { redisConfig } from '@yt-agent/config';
+import { replyChannel, type ReplyDelta } from '@yt-agent/queue';
+import { Redis } from 'ioredis';
+
+const BATCH_MS = 50;
+const BATCH_CHARS = 2048;
+const MAX_BUFFER_CHARS = 65_536;
+
+@Injectable()
+export class ReplyPublisher implements OnModuleDestroy {
+  private readonly logger = new Logger(ReplyPublisher.name);
+  // 预览连接单独设置超时，断线时不积压过时的正文。
+  private readonly redis = new Redis({
+    ...redisConfig(),
+    enableOfflineQueue: false,
+    autoResendUnfulfilledCommands: false,
+    maxRetriesPerRequest: 0,
+    commandTimeout: 1000,
+  }).on('error', () => this.logger.warn('实时回复连接异常，仍会保存完整回复'));
+
+  /**
+   * 每个 Worker 进程复用发布连接，每次执行只创建独立的缓冲区。
+   * @param reply_message_id 助手消息 ID。
+   * @param attempt 当前执行次数。
+   * @returns 本轮的正文回调和结束方法。
+   */
+  open(reply_message_id: string, attempt: number) {
+    const channel = replyChannel(reply_message_id);
+    return createReplyStream(attempt, (packet) => this.redis.publish(channel, JSON.stringify(packet)));
+  }
+
+  /**
+   * 关闭本进程的发布连接。
+   */
+  onModuleDestroy() {
+    this.redis.disconnect();
+  }
+}
+
+/**
+ * 首段立即发送，后续按时间或长度合并。发送慢时只保留一份有限大小的待发正文。
+ * @param attempt BullMQ 当前执行次数。
+ * @param publish 发送一份增量并返回订阅连接数。
+ * @returns write 接收 Pi 正文，flush 等待本轮最后一批发完。
+ */
+export function createReplyStream(attempt: number, publish: (packet: ReplyDelta) => Promise<number>) {
+  let seq = 0;
+  let buffer = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: Promise<void> | undefined;
+  let stopped = false;
+
+  /**
+   * 串行发送已到期的批次。发送期间收到的文字仍写入同一个有界缓冲区。
+   * @returns 当前待发批次全部处理完毕后结束。
+   */
+  async function drain(): Promise<void> {
+    try {
+      while (buffer && !timer) {
+        const delta = buffer;
+        buffer = '';
+        await publish({ attempt, seq: seq++, delta });
+      }
+    } catch {
+      // 缺失一段后就无法拼出完整预览，等待浏览器读取最终记录。
+      stopped = true;
+      buffer = '';
+      Logger.warn('实时片段发布失败，等待完整回复', 'ReplyStream');
+    } finally {
+      pending = undefined;
+    }
+  }
+
+  /**
+   * 取消本批等待时间。上一次发布未结束时，由同一个发送循环接手剩余正文。
+   * @returns 首段、定时批次和任务结束时共用的发送结果。
+   */
+  function flush(): Promise<void> {
+    clearTimeout(timer);
+    timer = undefined;
+    if (buffer && !pending) pending = drain();
+    return pending ?? Promise.resolve();
+  }
+
+  /**
+   * 首段立即发送，后续片段按时间或大小合并。
+   * @param delta Pi 本次生成的正文。
+   */
+  function write(delta: string): void {
+    if (!delta || stopped) return;
+    if (buffer.length + delta.length > MAX_BUFFER_CHARS) {
+      stopped = true;
+      buffer = '';
+      clearTimeout(timer);
+      return;
+    }
+
+    buffer += delta;
+    if (seq === 0 || buffer.length >= BATCH_CHARS) void flush();
+    else timer ??= setTimeout(flush, BATCH_MS);
+  }
+
+  return { write, flush };
+}

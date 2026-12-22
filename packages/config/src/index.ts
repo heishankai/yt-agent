@@ -47,3 +47,33 @@ export function modelConfig(env: Env = process.env) {
   setting(env, 'API_KEY');
   return { baseUrl, modelId: setting(env, 'MODAL').trim() };
 }
+
+/**
+ * 读取正整数并发限制，拒绝零、小数和含非数字字符的配置。
+ * @param env 进程环境变量。
+ * @param name 需要读取的配置名。
+ * @param fallback 未配置时采用的默认值。
+ * @returns 校验通过的并发数。
+ * @throws 配置不合法时阻止 Worker 启动。
+ */
+function concurrencyLimit(env: Env, name: string, fallback: number): number {
+  const raw = setting(env, name, String(fallback)).trim();
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} 必须是正整数`);
+  }
+  return value;
+}
+
+/**
+ * 读取单个 Worker 的任务上限和跨 Worker 共享的每用户上限。
+ * @param env 进程环境变量。
+ * @returns Worker 启动时使用的并发配置。
+ */
+export function workerConfig(env: Env = process.env) {
+  return {
+    db_pool_size: concurrencyLimit(env, 'WORKER_DB_POOL_SIZE', 10),
+    concurrency: concurrencyLimit(env, 'WORKER_CONCURRENCY', 100),
+    max_active_chats_per_user: concurrencyLimit(env, 'MAX_ACTIVE_CHATS_PER_USER', 5),
+  };
+}

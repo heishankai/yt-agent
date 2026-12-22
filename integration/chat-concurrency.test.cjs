@@ -10,7 +10,7 @@ const apiRequire = createRequire(resolve(__dirname, '../apps/agent-api/package.j
 const workerRequire = createRequire(resolve(__dirname, '../apps/agent-worker/package.json'));
 
 async function waitFor(check, description) {
-  const end = Date.now() + 10000;
+  const end = Date.now() + 30000;
   while (Date.now() < end) {
     if (await check()) return;
     await delay(30);
@@ -54,7 +54,7 @@ async function controlledModel() {
   };
 }
 
-test('每位用户最多同时运行五个聊天，同一聊天的追问等待上一轮提交', async (t) => {
+test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeout: 90000 }, async (t) => {
   // 独立的 Redis 让测试使用真实的 API 和 Worker 启动模块，同时隔离开发队列。
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
   const redis = docker('run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:8.8.1-alpine');
@@ -62,6 +62,11 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
   const workers = [];
   let model, api, db;
   try {
+    const instances = process.env.CHAT_LOAD_1000 === '1' ? 10 : 1;
+    const total = 100 * instances;
+    process.env.WORKER_DB_POOL_SIZE = instances === 1 ? '10' : '4';
+    process.env.WORKER_CONCURRENCY = '100';
+    process.env.MAX_ACTIVE_CHATS_PER_USER = '5';
     process.env.REDIS_HOST = '127.0.0.1';
     process.env.REDIS_PORT = docker('port', redis, '6379/tcp').split(':').at(-1);
     process.env.DEV_TENANT_ID = tenant;
@@ -83,16 +88,14 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
     const { JobsService } = apiRequire('./dist/modules/jobs/jobs.service.js');
     t.mock.method(api.get(JobsService).logger, 'log', capture);
     const { AgentRunProcessor } = workerRequire('./dist/agent-run.processor.js');
-    for (let i = 0; i < 2; i++) {
+    async function startWorker() {
       const app = await NestFactory.createApplicationContext(workerRequire('./dist/app.module.js').AppModule, options);
       workers.push(app);
       const processor = app.get(AgentRunProcessor);
       t.mock.method(processor.logger, 'log', capture);
       const worker = processor.worker;
-      assert.ok(worker.concurrency >= 5, '默认 Worker 应允许同一用户同时运行五个聊天');
-      // 测试提供八个全局名额，确保能区分个人额度、跨 Worker 共享和全局容量。
-      worker.concurrency = 4;
       await worker.waitUntilReady();
+      return worker;
     }
 
     async function request(owner, method, path, payload, expectedStatus) {
@@ -108,6 +111,68 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
     const status = async (owner, chat, job) =>
       (await request(owner, 'GET', '/' + chat + '/runs/' + job, undefined, 200)).state;
     const waitForModel = (prompt) => waitFor(() => model.histories.has(prompt), prompt + ' 应进入模型');
+
+    const first = await startWorker();
+    await t.test(`${instances} 个 Worker 同时等待 ${total} 个模型请求，数据库连接均已归还`, async (t) => {
+      assert.equal(first.concurrency, 100);
+      for (let i = 1; i < instances; i++) await startWorker();
+      const pools = workers.map((app) => app.get(DataSource).driver.master);
+      const prompts = [];
+      const jobs = [];
+      for (let i = 0; i < total; i++) {
+        const owner = 'load-' + i;
+        const chat = await createChat(owner);
+        jobs.push({ owner, chat, id: await send(owner, chat, owner) });
+        prompts.push(owner);
+      }
+      // 所有模型请求都停在服务端，任一轮提前完成都会让并发结论失效。
+      await waitFor(
+        () => prompts.every((prompt) => model.histories.has(prompt)),
+        `所有 ${total} 个请求应同时到达模拟模型`,
+      );
+      await waitFor(
+        () => pools.every((pool) => pool.totalCount === pool.idleCount && pool.waitingCount === 0),
+        'Worker 应归还数据库连接',
+      );
+      for (const pool of pools) assert.equal(pool.options.max, Number(process.env.WORKER_DB_POOL_SIZE));
+      t.diagnostic(
+        JSON.stringify({
+          active: prompts.length,
+          pool_max_per_worker: pools[0].options.max,
+          checked_out: pools.reduce((sum, pool) => sum + pool.totalCount - pool.idleCount, 0),
+          waiting: pools.reduce((sum, pool) => sum + pool.waitingCount, 0),
+        }),
+      );
+      const active = await db.query(
+        'SELECT id FROM agent.sessions WHERE tenant_id=$1 AND run_expires_at > clock_timestamp()',
+        [tenant],
+      );
+      assert.equal(active.length, prompts.length);
+      for (const prompt of prompts) model.release(prompt);
+      await waitFor(
+        () => events.filter((e) => e.event === 'prompt.reply_saved').length === prompts.length,
+        `${total} 条消息全部写入`,
+      );
+      const [saved] = await db.query(
+        `
+          SELECT count(*)::int AS replies, count(s.run_lease_id)::int AS leases
+          FROM agent.sessions s JOIN agent.messages m ON m.session_id=s.id
+          WHERE s.tenant_id=$1 AND m.role='assistant' AND m.content='已答-' || s.principal_id
+        `,
+        [tenant],
+      );
+      assert.deepEqual(saved, { replies: total, leases: 0 });
+      // 等最后一个任务通知 BullMQ 后，最早完成的任务也应仍可查询。
+      for (const { owner, chat, id } of jobs) {
+        await waitFor(async () => (await status(owner, chat, id)) === 'completed', owner + ' 完成状态可查');
+      }
+      while (workers.length > 1) await workers.pop().close();
+    });
+
+    // 每个实例只有四个名额，五个同用户任务必须跨实例才能同时执行。
+    first.concurrency = 4;
+    const second = await startWorker();
+    second.concurrency = 4;
 
     const chats = [];
     for (let i = 1; i <= 5; i++) {
@@ -132,8 +197,10 @@ test('每位用户最多同时运行五个聊天，同一聊天的追问等待�
         ['prompt.queued'],
       );
       assert.equal(model.histories.has(prompt), false, prompt + ' 提前进入模型');
-      const state = await status('甲', chat, job);
-      assert.ok(['waiting', 'delayed', 'prioritized'].includes(state), prompt + ' 应在等待，实际为 ' + state);
+      await waitFor(
+        async () => ['waiting', 'delayed', 'prioritized'].includes(await status('甲', chat, job)),
+        prompt + ' 应在等待',
+      );
     }
 
     model.release('A2');

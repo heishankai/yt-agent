@@ -34,6 +34,7 @@ export default function PromptJob({ chat, job_ids, onSettled, onSubmit }: ChatPr
     loading: loadingMessages,
     error: messagesError,
     refresh: refreshMessages,
+    refreshAsync: refreshMessagesAsync,
   } = useRequest(() => getSessionMessages(chat!.session_id), { ready: !!chat });
 
   const { runAsync, loading, error } = useRequest(
@@ -115,6 +116,16 @@ export default function PromptJob({ chat, job_ids, onSettled, onSubmit }: ChatPr
           </ol>
         )}
       </section>
+      {chat &&
+        job_ids.map((job_id) => (
+          <JobResult
+            key={job_id}
+            session_id={chat.session_id}
+            job_id={job_id}
+            onSettled={() => onSettled(chat.session_id, job_id)}
+            onCompleted={refreshMessagesAsync}
+          />
+        ))}
       <textarea
         id="model-prompt"
         aria-label="你的问题"
@@ -131,16 +142,6 @@ export default function PromptJob({ chat, job_ids, onSettled, onSubmit }: ChatPr
       </button>
 
       {error && <p role="alert">提交失败：{error.message}</p>}
-      {chat &&
-        job_ids.map((job_id) => (
-          <JobResult
-            key={job_id}
-            session_id={chat.session_id}
-            job_id={job_id}
-            onSettled={() => onSettled(chat.session_id, job_id)}
-            onCompleted={refreshMessages}
-          />
-        ))}
     </section>
   );
 }

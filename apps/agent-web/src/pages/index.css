@@ -44,6 +44,27 @@
   margin: 1rem 0;
   overflow-wrap: anywhere;
 }
+.workspace .reply-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace .reply-preview::after {
+    content: '';
+    display: inline-block;
+    width: 2px;
+    height: 1em;
+    margin-inline-start: 0.15em;
+    vertical-align: -0.12em;
+    background: currentColor;
+    animation: reply-caret 1s ease-in-out infinite alternate;
+  }
+}
+@keyframes reply-caret {
+  to {
+    opacity: 0.25;
+  }
+}
 .workspace textarea {
   display: block;
   width: 100%;

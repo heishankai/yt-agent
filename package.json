@@ -9,6 +9,8 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "test:chat-concurrency": "turbo run build --filter=@yt-agent/agent-api --filter=@yt-agent/agent-worker && node --env-file-if-exists=.env --test integration/chat-concurrency.test.cjs",
+    "test:chat-pubsub": "turbo run build --filter=@yt-agent/agent-api --filter=@yt-agent/agent-worker && node --env-file-if-exists=.env --test integration/chat-pubsub.test.cjs",
+    "test:pubsub-load": "turbo run build --filter=@yt-agent/agent-api --filter=@yt-agent/agent-worker && node integration/pubsub-load.cjs",
     "typecheck": "turbo run typecheck && tsc -p tsconfig.packages.json",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
