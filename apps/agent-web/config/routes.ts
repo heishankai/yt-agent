@@ -1,1 +1,1 @@
-export const routes = [{ path: '/', component: '@/pages/index' }];
+export const routes = [{ path: '/', component: '@/pages/chat' }];

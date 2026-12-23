@@ -120,6 +120,10 @@ async function run() {
         if (!sessions.has(id) || sessions.get(id) !== owner.principal_id) throw new Error('owner mismatch');
         return { id };
       },
+      async enqueueRun(id, owner, enqueue) {
+        await this.getById(id, owner);
+        return enqueue(id);
+      },
       async saveUserMessage(id, owner, prompt) {
         await this.getById(id, owner);
         return { id: randomUUID(), session_id: id, content: prompt };

@@ -58,6 +58,16 @@ export class JobsService {
   }
 
   /**
+   * 检查尚未结束的会话任务，包含因并发限制而推迟的提问。
+   * @param session_id 已校验归属的会话 ID。
+   * @returns 目标会话是否有待执行或正在执行的任务。
+   */
+  async hasPendingRun(session_id: string): Promise<boolean> {
+    const jobs = await this.queue.getJobs(['waiting', 'active', 'delayed', 'prioritized', 'waiting-children']);
+    return jobs.some((job) => job.name === PROMPT_JOB_NAME && jobSessionId(job.data) === session_id);
+  }
+
+  /**
    * 从队列取出本轮的回复 ID，客户端无权指定 Redis 频道。
    * @param job_id 当前页面提交的队列任务。
    * @param session_id 已通过身份校验的会话。

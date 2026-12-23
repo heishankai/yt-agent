@@ -11,8 +11,8 @@
   },
   "dependencies": {
     "@ant-design/icons": "5.6.1",
-    "@ant-design/pro-components": "2.8.10",
     "@ant-design/x": "1.6.1",
+    "@ant-design/x-markdown": "2.10.0",
     "@umijs/max": "4.6.84",
     "@yt-agent/constants": "workspace:*",
     "ahooks": "3.11.0",

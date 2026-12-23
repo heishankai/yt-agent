@@ -31,19 +31,6 @@ export function getJobStatus(session_id: string, job_id: string) {
 }
 
 /**
- * 重试原任务，避免重复提交用户提问。
- * @param session_id 会话 ID。
- * @param job_id 失败任务 ID。
- * @throws 接口拒绝重试时抛出失败说明。
- */
-export async function retryPromptJob(session_id: string, job_id: string) {
-  const response = await request<ApiResponse<{ job_id: string }>>(`${runUrl(session_id, job_id)}/retry`, {
-    method: 'POST',
-  });
-  if (!response.success) throw new Error(response.message || '重试失败');
-}
-
-/**
  * 向指定会话提交问题，返回模型任务 ID。
  * @param session_id 会话 ID
  * @param prompt 用户输入的问题

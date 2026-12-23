@@ -203,6 +203,10 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
       );
     }
 
+    // 其他标签页删除排队或生成中的聊天时，原任务应能正常完成。
+    await request('甲', 'DELETE', '/' + sixth, undefined, 409);
+    await request('甲', 'DELETE', '/' + chats[1], undefined, 409);
+
     model.release('A2');
     await waitForModel('A6');
     model.release('A6');

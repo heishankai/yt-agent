@@ -66,3 +66,18 @@ export async function getSessionMessages(session_id: string): Promise<SessionMes
 
   return res.data;
 }
+
+/**
+ * 永久删除指定聊天。其他标签页已删除时，也可以安全地移除本地记录。
+ * @param session_id 要删除的会话 ID。
+ * @throws 任务未结束或删除失败时抛出可展示的说明。
+ */
+export async function deleteSession(session_id: string): Promise<void> {
+  const response = await request<ApiResponse<null>>(`${API_PREFIX}/sessions/${encodeURIComponent(session_id)}`, {
+    method: 'DELETE',
+    getResponse: true,
+    validateStatus: (status) => [204, 404, 409].includes(status),
+  });
+  if (response.status === 204 || (response.status === 404 && response.data?.message === '会话不存在')) return;
+  throw new Error(response.status === 409 ? response.data.message : '删除失败，请稍后再试');
+}

@@ -9,6 +9,7 @@
 
 ## 修改约定
 
+- 前端自定义样式优先使用 `styled-components`，非必要不新增独立 CSS 文件。全局样式集中在 `apps/agent-web/src/styles/GlobalStyle.ts`，全屏工作台复用 `WorkspaceLayout`。
 - TypeScript 业务字段、HTTP 数据、队列载荷和数据库列统一使用 `snake_case`，例如 `session_id`、`tenant_id`。方法名沿用项目的 `camelCase`。
 - 调整接口或任务字段时，同步修改生产方、消费方和对应测试；考虑队列中已存在的任务。
 - 修改数据库结构时，在 `packages/database/src/migrations` 新增迁移并同步实体。已执行的迁移保留原始定义。

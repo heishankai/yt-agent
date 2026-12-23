@@ -112,3 +112,59 @@ test('新建聊天后沿当前会话提问，独立读取历史并校验归属',
     assert.equal((await app.inject({ method, url: base + '/' + session_id + '/branches' })).statusCode, 404);
   }
 });
+
+test('删除聊天仅清理当前用户指定的会话、消息和 Pi 节点', async (t) => {
+  const { randomUUID } = require('node:crypto');
+  const { DataSource } = require('typeorm');
+  const db = app.get(DataSource);
+  const base = API_PREFIX + '/sessions';
+  const create = async () => (await app.inject({ method: 'POST', url: base })).json().data.id;
+  const remove = (id) => app.inject({ method: 'DELETE', url: base + '/' + id });
+  const ids = [await create(), await create(), await create(), await create()];
+  const [id, other, foreignUser, foreignTenant] = ids;
+  t.after(() =>
+    db.transaction(async (tx) => {
+      for (const table of ['messages', 'session_entries', 'sessions']) {
+        const column = table === 'sessions' ? 'id' : 'session_id';
+        await tx.query(`DELETE FROM agent.${table} WHERE ${column} = ANY($1::uuid[])`, [ids]);
+      }
+    }),
+  );
+  await db.query('UPDATE agent.sessions SET principal_id=$2 WHERE id=$1', [foreignUser, randomUUID()]);
+  await db.query('UPDATE agent.sessions SET tenant_id=$2 WHERE id=$1', [foreignTenant, randomUUID()]);
+  for (const session of [id, other]) {
+    await db.query(
+      `INSERT INTO agent.session_entries(session_id, payload)
+      VALUES ($1, '{"id":"e1"}'), ($1, '{"id":"e2","parentId":"e1"}')`,
+      [session],
+    );
+    await db.query(
+      `INSERT INTO agent.messages(session_id, role, content, pi_entry_id)
+      VALUES ($1, 'user', '提问', 'e1'), ($1, 'assistant', '回复', 'e2')`,
+      [session],
+    );
+    await db.query("UPDATE agent.sessions SET leaf_entry_id='e2' WHERE id=$1", [session]);
+  }
+  assert.equal((await remove('invalid')).statusCode, 400);
+  for (const session of [foreignUser, foreignTenant, randomUUID()]) {
+    assert.equal((await remove(session)).statusCode, 404);
+  }
+  await db.query("UPDATE agent.sessions SET run_lease_id=$2, run_expires_at=now()+interval '1 minute' WHERE id=$1", [
+    id,
+    randomUUID(),
+  ]);
+  assert.equal((await remove(id)).statusCode, 409);
+  await db.query("UPDATE agent.sessions SET run_expires_at=now()-interval '1 minute' WHERE id=$1", [id]);
+  const response = await remove(id);
+  assert.equal(response.statusCode, 204, response.body);
+  assert.equal((await remove(id)).statusCode, 404);
+  for (const table of ['messages', 'session_entries']) {
+    const rows = await db.query(`SELECT session_id FROM agent.${table} WHERE session_id=ANY($1::uuid[])`, [ids]);
+    assert.deepEqual(
+      rows.map((row) => row.session_id),
+      [other, other],
+    );
+  }
+  const rows = await db.query('SELECT id FROM agent.sessions WHERE id=ANY($1::uuid[])', [ids]);
+  assert.deepEqual(rows.map((row) => row.id).sort(), ids.slice(1).sort());
+});

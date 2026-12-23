@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Header,
   StreamableFile,
@@ -87,6 +88,16 @@ export class SessionsController {
   }
 
   /**
+   * 删除当前用户的聊天及其全部历史。
+   * @param session_id 要删除的会话 ID。
+   */
+  @Delete(':session_id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  remove(@Param('session_id', ParseUUIDPipe) session_id: string) {
+    return this.sessionsService.remove(session_id, this.getOwner());
+  }
+
+  /**
    * 保存当前用户的提问，并提交模型任务。
    * @param session_id 当前选中的会话 ID。
    * @param prompt 用户输入的问题。
@@ -108,12 +119,14 @@ export class SessionsController {
 
     const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt);
 
-    return this.jobsService.submitPrompt({
-      session_id: message.session_id,
-      prompt: message.content,
-      user_message_id: message.id,
-      reply_message_id: randomUUID(),
-    });
+    return this.sessionsService.enqueueRun(message.session_id, owner, (id) =>
+      this.jobsService.submitPrompt({
+        session_id: id,
+        prompt: message.content,
+        user_message_id: message.id,
+        reply_message_id: randomUUID(),
+      }),
+    );
   }
 
   /**
@@ -149,8 +162,7 @@ export class SessionsController {
   @Post(':session_id/runs/:job_id/retry')
   @HttpCode(HttpStatus.ACCEPTED)
   async retryRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
-    const session = await this.sessionsService.getById(session_id, this.getOwner());
-    return this.jobsService.retryRun(job_id, session.id);
+    return this.sessionsService.enqueueRun(session_id, this.getOwner(), (id) => this.jobsService.retryRun(job_id, id));
   }
 
   @Get(':session_id/messages')
