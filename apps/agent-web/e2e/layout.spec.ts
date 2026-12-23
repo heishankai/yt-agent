@@ -2,6 +2,40 @@ import { expect, test } from '@playwright/test';
 
 const base = '**/yt-agent/api/sessions';
 
+test('切换长会话时显示最新消息，重选当前会话保留阅读位置', async ({ page }) => {
+  const chats = [
+    { session_id: 'a', title: '采购清单' },
+    { session_id: 'b', title: '配送进度' },
+  ];
+  await page.route(base + '/chats', (route) => route.fulfill({ json: { success: true, data: chats } }));
+  for (const { session_id, title } of chats) {
+    const data = Array.from({ length: 40 }, (_, i) => ({
+      id: `${session_id}-${i}`,
+      role: i % 2 ? 'assistant' : 'user',
+      content: `${title} 消息 ${i}`,
+    }));
+    await page.route(`${base}/${session_id}/messages`, (route) => route.fulfill({ json: { success: true, data } }));
+  }
+
+  await page.goto('/');
+  const history = page.locator('.ant-bubble-list');
+  const sidebar = page.getByLabel('最近聊天');
+  for (const { title } of [chats[0], chats[1], chats[0]]) {
+    await sidebar.getByText(title).click();
+    await expect(history.getByText(`${title} 消息 39`)).toBeInViewport();
+    await expect.poll(() => history.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
+    await history.evaluate((el) => (el.scrollTop = 0));
+    await expect(history.getByText(`${title} 消息 0`, { exact: true })).toBeInViewport();
+  }
+
+  const [response] = await Promise.all([
+    page.waitForResponse(base + '/a/messages'),
+    sidebar.getByText(chats[0].title).click(),
+  ]);
+  await response.finished();
+  await expect(history.getByText(`${chats[0].title} 消息 0`, { exact: true })).toBeInViewport();
+});
+
 test('两栏独立滚动，顶部、账户和输入框保持原位', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 600 });
   const chats = Array.from({ length: 20 }, (_, i) => ({ session_id: String(i), title: `聊天 ${i}` }));
@@ -17,7 +51,7 @@ test('两栏独立滚动，顶部、账户和输入框保持原位', async ({ pa
   const history = page.getByLabel('聊天记录');
   const input = page.getByRole('textbox');
   const header = page.getByRole('button', { name: '收起侧边栏' });
-  const account = page.getByText('用户名称');
+  const account = page.getByRole('group', { name: '用户信息' });
   const positions = () => Promise.all([header, account, input].map((item) => item.boundingBox()));
 
   await expect(page.locator('html')).toHaveCSS('overscroll-behavior-y', 'none');
@@ -82,4 +116,31 @@ test('按提问导航、滚动高亮并回到最新消息，切换短会话清�
   await sidebar.getByText('短会话').click();
   await expect(history.getByText('提问 1')).toBeVisible();
   await expect(nav).toBeHidden();
+});
+
+test('长提问目录跟随当前提问，键盘也能跳转', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 560 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const messages = Array.from({ length: 60 }, (_, i) => ({
+    id: String(i),
+    role: i % 2 ? 'assistant' : 'user',
+    content: i % 2 ? '已收到' : `问题 ${i / 2 + 1}`,
+  }));
+  const ok = (data: unknown) => ({ json: { success: true, data } });
+  await page.route(base + '/chats', (route) => route.fulfill(ok([{ session_id: 'a', title: '长对话' }])));
+  await page.route(base + '/a/messages', (route) => route.fulfill(ok(messages)));
+  await page.goto('/');
+  await page.getByLabel('最近聊天').getByText('长对话').click();
+
+  const history = page.getByLabel('聊天记录');
+  const buttons = page.getByRole('navigation', { name: '提问导航' }).getByRole('button');
+  await expect(buttons.last()).toHaveAttribute('aria-current', 'true');
+  await expect(buttons.last()).toBeInViewport({ ratio: 1 });
+
+  await history.press('Home');
+  await expect(buttons.first()).toHaveAttribute('aria-current', 'true');
+  await expect(buttons.first()).toBeInViewport({ ratio: 1 });
+  await buttons.nth(12).press('Enter');
+  await expect(history.getByText('问题 13', { exact: true })).toBeInViewport();
+  await expect(buttons.nth(12)).toHaveAttribute('aria-current', 'true');
 });

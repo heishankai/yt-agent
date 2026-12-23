@@ -21,7 +21,7 @@ export interface Chat {
  */
 export async function getChats(): Promise<Chat[]> {
   const res = await request<ApiResponse<Chat[]>>(`${API_PREFIX}/sessions/chats`);
-  if (!res.success || !Array.isArray(res.data)) throw new Error(res.message || '查询聊天失败');
+  if (!Array.isArray(res.data)) throw new Error('查询聊天失败');
   return res.data;
 }
 
@@ -34,9 +34,7 @@ export async function createSession(): Promise<SessionItem> {
     method: 'POST',
   });
 
-  if (!res.success || !res.data?.id) {
-    throw new Error(res.message || '创建会话失败');
-  }
+  if (!res.data?.id) throw new Error('创建会话失败');
 
   return res.data;
 }
@@ -58,26 +56,21 @@ export interface SessionMessage {
 export async function getSessionMessages(session_id: string): Promise<SessionMessage[]> {
   const res = await request<ApiResponse<SessionMessage[]>>(
     `${API_PREFIX}/sessions/${encodeURIComponent(session_id)}/messages`,
+    // 切换会话时会取消旧请求的回调，只由仍在查看该会话的调用方提示。
+    { skipErrorHandler: true },
   );
 
-  if (!res.success || !Array.isArray(res.data)) {
-    throw new Error(res.message || '查询会话消息失败');
-  }
+  if (!Array.isArray(res.data)) throw new Error('查询会话消息失败');
 
   return res.data;
 }
 
 /**
- * 永久删除指定聊天。其他标签页已删除时，也可以安全地移除本地记录。
+ * 永久删除指定聊天，重复删除同样成功。
  * @param session_id 要删除的会话 ID。
- * @throws 任务未结束或删除失败时抛出可展示的说明。
  */
-export async function deleteSession(session_id: string): Promise<void> {
-  const response = await request<ApiResponse<null>>(`${API_PREFIX}/sessions/${encodeURIComponent(session_id)}`, {
+export function deleteSession(session_id: string) {
+  return request<void>(`${API_PREFIX}/sessions/${encodeURIComponent(session_id)}`, {
     method: 'DELETE',
-    getResponse: true,
-    validateStatus: (status) => [204, 404, 409].includes(status),
   });
-  if (response.status === 204 || (response.status === 404 && response.data?.message === '会话不存在')) return;
-  throw new Error(response.status === 409 ? response.data.message : '删除失败，请稍后再试');
 }

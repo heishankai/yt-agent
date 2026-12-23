@@ -2,21 +2,11 @@ import { Button, Flex } from 'antd';
 import { DownOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Sender } from '@ant-design/x';
 
+// type
+import type { useChat } from '@/hooks';
+
 interface ChatSenderProps {
-  // 当前输入内容。
-  value: string;
-
-  // 当前会话是否正在生成回复。
-  loading: boolean;
-
-  // 输入内容变化。
-  onChange: (value: string) => void;
-
-  // 提交用户消息。
-  onSubmit: (prompt: string) => void;
-
-  // 停止当前会话的回复。
-  onCancel: () => void;
+  chat: ReturnType<typeof useChat>;
 }
 
 /**
@@ -24,14 +14,14 @@ interface ChatSenderProps {
  * @param props 输入内容及操作回调。
  * @returns 聊天输入框。
  */
-export default function ChatSender({ value, loading, onChange, onSubmit, onCancel }: ChatSenderProps) {
+export default function ChatSender({ chat }: ChatSenderProps) {
   return (
     <Sender
-      value={value}
-      loading={loading}
-      onChange={onChange}
-      onSubmit={onSubmit}
-      onCancel={onCancel}
+      value={chat?.prompt}
+      loading={chat?.loading}
+      onChange={chat?.setPrompt}
+      onSubmit={chat?.handleSubmit}
+      onCancel={chat?.handleCancel}
       placeholder="今天想帮你做些什么？"
       submitType="enter"
       autoSize={{ minRows: 3 }}
@@ -68,10 +58,10 @@ export default function ChatSender({ value, loading, onChange, onSubmit, onCance
               <DownOutlined style={{ fontSize: 10 }} />
             </Button>
 
-            {loading ? (
+            {chat?.loading ? (
               <LoadingButton aria-label="停止回复" title="停止回复" />
             ) : (
-              <SendButton aria-label="发送" disabled={!value.trim()} />
+              <SendButton aria-label="发送" disabled={!chat?.prompt?.trim()} />
             )}
           </Flex>
         </Flex>

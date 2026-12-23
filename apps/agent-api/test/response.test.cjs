@@ -146,18 +146,23 @@ test('删除聊天仅清理当前用户指定的会话、消息和 Pi 节点', a
     await db.query("UPDATE agent.sessions SET leaf_entry_id='e2' WHERE id=$1", [session]);
   }
   assert.equal((await remove('invalid')).statusCode, 400);
+  // 不区分会话不存在和不属于当前用户，末尾校验其他用户的数据仍然存在。
   for (const session of [foreignUser, foreignTenant, randomUUID()]) {
-    assert.equal((await remove(session)).statusCode, 404);
+    assert.equal((await remove(session)).statusCode, 204);
   }
   await db.query("UPDATE agent.sessions SET run_lease_id=$2, run_expires_at=now()+interval '1 minute' WHERE id=$1", [
     id,
     randomUUID(),
   ]);
-  assert.equal((await remove(id)).statusCode, 409);
+  const conflict = await remove(id);
+  assert.equal(conflict.statusCode, 409);
+  assert.equal(conflict.json().message, '该聊天正在排队或回复中，请稍后再删除');
   await db.query("UPDATE agent.sessions SET run_expires_at=now()-interval '1 minute' WHERE id=$1", [id]);
   const response = await remove(id);
   assert.equal(response.statusCode, 204, response.body);
-  assert.equal((await remove(id)).statusCode, 404);
+  const repeated = await remove(id);
+  assert.equal(repeated.statusCode, 204);
+  assert.equal(repeated.body, '');
   for (const table of ['messages', 'session_entries']) {
     const rows = await db.query(`SELECT session_id FROM agent.${table} WHERE session_id=ANY($1::uuid[])`, [ids]);
     assert.deepEqual(

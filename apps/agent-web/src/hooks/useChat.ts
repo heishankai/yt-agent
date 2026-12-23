@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useReactive, useRequest, useUnmount } from 'ahooks';
-import { message } from 'antd';
+import { showError } from '@/utils/request';
 import { createSession, getChats } from '@/services/sessions';
 import { submitPromptJob } from '@/services/jobs';
 import { readMessages, watchReply, type ChatMessage } from '@/services/chat';
@@ -28,6 +28,7 @@ export default function useChat() {
     onSuccess(messages, [id]) {
       chats[id] = { draft: chats[id]?.draft ?? '', messages };
     },
+    onError: showError,
   });
 
   /**
@@ -81,7 +82,7 @@ export default function useChat() {
       }
 
       const res = await submitPromptJob(id, prompt);
-      if (!res.success || !res.data?.job_id) throw new Error(res.message || '提交失败');
+      if (!res.data?.job_id) throw new Error('提交失败');
       submitted = true;
       signal.throwIfAborted();
       if (!base.length) recent.refresh();
@@ -98,7 +99,7 @@ export default function useChat() {
         chat.messages = base;
         chat.draft ||= prompt;
       }
-      if (!signal.aborted) message.error(error instanceof Error ? error.message : '发送失败');
+      if (!signal.aborted) showError(error);
     } finally {
       if (chat.run === controller) {
         chat.run = undefined;
@@ -123,11 +124,10 @@ export default function useChat() {
     streaming_key: chat?.streaming_key,
     loading: Boolean(chat?.run),
     loadingMessages: history.loading,
-    error: history.params[0] === session_id ? history.error?.message : undefined,
+    historyFailed: history.params[0] === session_id && Boolean(history.error),
     setPrompt: (value: string) => {
       if (chat) chat.draft = value;
     },
     handleCancel: () => chat?.run?.abort(),
-    reloadMessages: () => handleSelect(session_id),
   };
 }

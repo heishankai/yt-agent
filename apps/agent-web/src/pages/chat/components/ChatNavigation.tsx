@@ -1,71 +1,46 @@
-import { useLayoutEffect, useRef } from 'react';
-import { useBoolean } from 'ahooks';
+import type { RefObject } from 'react';
 import { ArrowDownOutlined } from '@ant-design/icons';
+import { useChatNavigation, type MessageListRef } from '@/hooks';
 import type { ChatMessage } from '@/services/chat';
-import { BackToBottom, Outline } from './ChatMessages.styles';
-import { useMessageScroll, type MessageListRef } from './useMessageScroll';
+import { BackToBottom, QuestionNav } from '../styled';
 
 interface ChatNavigationProps {
-  // 当前会话的消息滚动容器。
-  listRef: MessageListRef;
-  // 只为用户的提问生成导航项。
+  listRef: RefObject<MessageListRef>;
   messages: ChatMessage[];
 }
 
-/**
- * 用短横线标记各轮提问，悬停或键盘聚焦时展开目录。
- * @param props 消息列表及其引用。
- * @returns 提问导航和回到最新消息的按钮。
- */
-export default function ChatNavigation({ listRef, messages }: ChatNavigationProps) {
-  const outline = useRef<HTMLElement>(null);
-  const [expanded, { setTrue: expand, setFalse: collapse }] = useBoolean(false);
-  const { activeIndex, atBottom, jumpTo } = useMessageScroll(listRef, messages);
-  const questions = messages.filter((item) => item.role === 'user');
+// 长目录只在选中项变化时滚动，保证当前提问可见。
+function revealQuestion(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: 'nearest' });
+}
 
-  // 长对话展开目录时，让当前提问出现在目录中间，不移动正文。
-  useLayoutEffect(() => {
-    const nav = outline.current;
-    const active = nav?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (nav && active) nav.scrollTop = active.offsetTop - (nav.clientHeight - active.offsetHeight) / 2;
-  }, [activeIndex, expanded]);
+const ChatNavigation = ({ listRef, messages }: ChatNavigationProps) => {
+  const questions = messages.filter(({ role }) => role === 'user');
+  const { activeKey, atBottom, scrollToQuestion, scrollToBottom } = useChatNavigation(listRef, messages);
 
   return (
     <>
-      {activeIndex >= 0 && questions.length > 1 && (
-        <Outline
-          ref={outline}
-          aria-label="提问导航"
-          data-expanded={expanded}
-          onMouseEnter={expand}
-          onMouseLeave={collapse}
-          onFocus={expand}
-          onBlur={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget)) collapse();
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') collapse();
-          }}
-        >
-          {questions.map(({ key, content }, index) => (
+      {questions.length > 1 && activeKey !== undefined && (
+        <QuestionNav aria-label="提问导航">
+          {questions.map(({ key, content }) => (
             <button
-              type="button"
               key={key}
+              type="button"
+              ref={key === activeKey ? revealQuestion : undefined}
               aria-label={content}
-              aria-current={activeIndex === index}
-              onClick={() => {
-                collapse();
-                jumpTo(key);
-              }}
+              aria-current={key === activeKey}
+              onClick={() => scrollToQuestion(key)}
             >
-              {expanded && <span>{content}</span>}
+              <span>{content}</span>
             </button>
           ))}
-        </Outline>
+        </QuestionNav>
       )}
       {!atBottom && (
-        <BackToBottom aria-label="回到最新消息" shape="circle" icon={<ArrowDownOutlined />} onClick={() => jumpTo()} />
+        <BackToBottom shape="circle" aria-label="回到最新消息" icon={<ArrowDownOutlined />} onClick={scrollToBottom} />
       )}
     </>
   );
-}
+};
+
+export default ChatNavigation;

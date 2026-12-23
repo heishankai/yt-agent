@@ -18,7 +18,7 @@ const completed = stream('event: state\ndata: {"state":"completed"}\n\n');
 async function openChat(page: Page) {
   await page.goto('/');
   await page.getByText(chat.title, { exact: true }).click();
-  await expect(page.getByLabel('聊天记录')).toBeVisible();
+  await expect(page.getByLabel('聊天记录')).toHaveAttribute('aria-busy', 'false');
 }
 
 test.beforeEach(async ({ page }) => {
@@ -31,9 +31,13 @@ test.beforeEach(async ({ page }) => {
 test('首页可折叠侧栏，选择快捷操作只填写草稿', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText(chat.title)).toBeVisible();
-  await page.getByRole('button', { name: '收起侧边栏' }).click();
+  const sidebar = page.getByRole('complementary');
+  await expect(page.locator('header')).toHaveCount(0);
+  await sidebar.getByRole('button', { name: '收起侧边栏', expanded: true }).click();
   await expect(page.getByText(chat.title)).toBeHidden();
-  await page.getByRole('button', { name: '展开侧边栏' }).click();
+  const expand = sidebar.getByRole('button', { name: '展开侧边栏', expanded: false });
+  await expect(expand).toBeInViewport({ ratio: 1 });
+  await expand.press('Enter');
   await expect(page.getByText(chat.title)).toBeVisible();
   await page.getByRole('button', { name: '分析数据' }).click();
   await expect(page.getByRole('textbox')).toHaveValue('帮我分析以下数据');
@@ -77,7 +81,9 @@ test('顶栏随会话切换，收起侧栏保留标题，新聊天隐藏标题',
   await page.setViewportSize({ width: 600, height: 700 });
   await page.route(base + '/chats', (route) => route.fulfill(ok([chat, other])));
   await page.route(base + '/s2/messages', (route) => route.fulfill(ok([user, reply])));
-  await openChat(page);
+  await page.goto('/');
+  await expect(page.locator('header')).toHaveCount(0);
+  await page.getByLabel('最近聊天').getByText(chat.title).click();
   const title = page.locator('header h1');
   await expect(title).toHaveText(chat.title);
   await page.getByLabel('最近聊天').getByText(other.title).click();
@@ -88,7 +94,7 @@ test('顶栏随会话切换，收起侧栏保留标题，新聊天隐藏标题',
   await expect(title).toBeVisible();
   await page.getByRole('button', { name: '展开侧边栏' }).click();
   await page.getByText('新建聊天', { exact: true }).click();
-  await expect(title).toHaveCount(0);
+  await expect(page.locator('header')).toHaveCount(0);
 });
 
 test('输入法确认和换行不提交，提交失败后保留草稿供再次发送', async ({ page }) => {
@@ -108,7 +114,7 @@ test('输入法确认和换行不提交，提交失败后保留草稿供再次�
   await expect(input).toHaveValue('你好\n123');
   expect(bodies).toHaveLength(0);
   await input.press('Enter');
-  await expect(page.getByText('请稍后重试')).toBeVisible();
+  await expect(page.locator('.ant-message-error')).toHaveText(['请稍后重试']);
   await expect(input).toHaveValue('你好\n123');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(input).toHaveValue('');
@@ -128,15 +134,64 @@ test('切换已有聊天和新聊天时分别保留输入草稿', async ({ page 
   await expect(input).toHaveValue('预计几点送到？');
 });
 
-test('侧栏和历史消息加载失败后可分别重试', async ({ page }) => {
+test('侧栏加载失败只提示一次，刷新后重新加载列表', async ({ page }) => {
   await page.route(base + '/chats', (route) => route.fulfill(failed), { times: 1 });
+  await page.goto('/');
+  await expect(page.locator('.ant-message-error')).toHaveText(['请稍后重试']);
+  await page.reload();
+  await expect(page.getByText(chat.title)).toBeVisible();
+});
+
+test('历史消息加载失败后刷新页面可重新打开会话', async ({ page }) => {
   await page.route(path + '/messages', (route) => route.fulfill(ok([user, reply])));
   await page.route(path + '/messages', (route) => route.fulfill(failed), { times: 1 });
   await page.goto('/');
-  await page.getByText('会话加载失败，点击重试').click();
   await page.getByText(chat.title).click();
-  await page.getByText('重新加载聊天记录').click();
+  await expect(page.locator('.ant-message-error')).toHaveText(['请稍后重试']);
+  await expect(page.getByRole('main')).not.toContainText('聊天记录加载失败');
+  await expect(page.getByRole('button', { name: '重新加载聊天记录' })).toHaveCount(0);
+  await page.reload();
+  await page.getByText(chat.title).click();
   await expect(page.getByText(user.content)).toBeVisible();
+});
+
+test('业务失败即使附带任务 ID 也拒绝提交，只提示一次并恢复草稿', async ({ page }) => {
+  await page.route(path + '/runs', (route) =>
+    route.fulfill({ json: { success: false, message: '当前会话暂不可用', data: { job_id: '42' } } }),
+  );
+  await openChat(page);
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  await expect(page.locator('.ant-message-error')).toHaveText(['当前会话暂不可用']);
+  await expect(input).toHaveValue(user.content);
+  await expect(page.getByLabel('聊天记录')).not.toContainText(user.content);
+});
+
+test('网关未返回文案时按状态码提示，断网时提示检查网络', async ({ page }) => {
+  await page.route(path + '/runs', (route) => route.abort('internetdisconnected'));
+  await page.route(path + '/runs', (route) => route.fulfill({ status: 502, body: 'Bad Gateway' }), { times: 1 });
+  await openChat(page);
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  await expect(page.locator('.ant-message-error')).toHaveText(['服务连接失败，请稍后再试']);
+  await expect(input).toHaveValue(user.content);
+  await input.press('Enter');
+  await expect(page.getByText('网络连接失败，请稍后重试')).toBeVisible();
+  await expect(input).toHaveValue(user.content);
+});
+
+test('任务已清理时静默读取历史，不提示 404', async ({ page }) => {
+  await openChat(page);
+  await page.route(job + '/stream', (route) => route.abort());
+  await page.route(job, (route) => route.fulfill({ status: 404, json: { success: false, message: '任务不存在' } }));
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, reply])));
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  await expect(page.getByLabel('聊天记录').locator('strong')).toHaveText('周五');
+  await expect(page.locator('.ant-message-error')).toHaveCount(0);
 });
 
 test('实时预览中断后查询原任务，完整回复只展示一次', async ({ page }) => {

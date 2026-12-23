@@ -105,7 +105,8 @@ export class SessionsService {
    * 在同一事务中删除聊天、业务消息和 Pi 上下文。
    * @param session_id 目标会话 ID。
    * @param owner 当前租户和用户。
-   * @throws 会话不可见时返回 404，仍在排队或回复时返回 409。
+   * 当前用户没有该会话时直接返回，重复删除仍然成功。
+   * @throws 仍在排队或回复时返回 409。
    */
   async remove(session_id: string, owner: SessionOwner): Promise<void> {
     await this.sessions.manager.transaction(async (tx) => {
@@ -114,7 +115,7 @@ export class SessionsService {
          FROM agent.sessions WHERE id = $1 AND tenant_id = $2 AND principal_id = $3 FOR UPDATE`,
         [session_id, owner.tenant_id, owner.principal_id],
       );
-      if (!session) throw new NotFoundException('会话不存在');
+      if (!session) return;
 
       // 已完成的提问都有 Pi 节点。仅未关联时才需要区分排队任务和已失败的任务。
       const pending = await tx.existsBy(AgentMessage, { session_id, role: 'user', pi_entry_id: IsNull() });

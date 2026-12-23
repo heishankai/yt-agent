@@ -27,7 +27,7 @@ function runUrl(session_id: string, job_id?: string) {
  * @returns 包含任务状态和回复的接口响应
  */
 export function getJobStatus(session_id: string, job_id: string) {
-  return request<ApiResponse<JobStatus>>(runUrl(session_id, job_id));
+  return request<ApiResponse<JobStatus>>(runUrl(session_id, job_id), { skipErrorHandler: true });
 }
 
 /**

@@ -1,5 +1,6 @@
 import { getSessionMessages, type SessionMessage } from './sessions';
 import { getJobStatus, openReplyStream } from './jobs';
+import { isNotFound } from '@/utils/request';
 
 export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & { key: string };
 
@@ -28,7 +29,7 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
     /**
      * 统一释放连接和定时器。
      */
-    function finish(error?: Error) {
+    function finish(error?: unknown) {
       if (closed) return;
       closed = true;
       source?.close();
@@ -49,15 +50,14 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
       try {
         const res = await getJobStatus(id, job_id);
         if (closed) return;
-        if (!res.success || !res.data) return finish(new Error(res.message || '查询失败'));
+        if (!res.data) return finish(new Error('查询任务失败'));
         const { state, failure_message } = res.data;
         if (state === 'completed' || state === 'unknown') return finish();
         if (state === 'failed') return finish(new Error(failure_message || '回复失败'));
         timer = window.setTimeout(poll, 1000);
       } catch (error) {
         // 已清理的任务仍可通过历史记录读取最终回复。
-        const status = (error as { response?: { status?: number } })?.response?.status;
-        finish(status === 404 ? undefined : new Error('无法查询任务，请重新加载聊天记录'));
+        finish(isNotFound(error) ? undefined : error);
       }
     }
 

@@ -84,12 +84,30 @@ test('删除其他聊天时保留选中的会话、历史和草稿', async ({ pa
   await expect(input).toHaveValue('未发送的内容');
 });
 
+test('其他页面已删除的会话可静默移除', async ({ page }) => {
+  await page.route(base + '/a', (route) => route.fulfill({ status: 204 }));
+  await page.route(base + '/chats', (route) => route.fulfill(ok([])));
+  const confirmation = await openDeleteConfirm(page, '采购清单');
+  await confirmation.getByRole('button', { name: /删\s*除/ }).click();
+  await expect(page.getByText('YT Agent，我帮你')).toBeVisible();
+  await expect(page.locator('.ant-message-error')).toHaveCount(0);
+});
+
+test('删除接口返回 404 时展示后端错误并保留聊天', async ({ page }) => {
+  const message = '会话不存在';
+  await page.route(base + '/a', (route) => route.fulfill({ status: 404, json: { success: false, message } }));
+  const confirmation = await openDeleteConfirm(page, '采购清单');
+  await confirmation.getByRole('button', { name: /删\s*除/ }).click();
+  await expect(page.locator('.ant-message-error')).toHaveText([message]);
+  await expect(page.getByLabel('最近聊天').getByText('采购清单', { exact: true })).toBeVisible();
+});
+
 test('其他页面发起的任务仍在运行时展示后端提示，保留聊天', async ({ page }) => {
   const message = '该聊天正在排队或回复中，请稍后再删除';
   await page.route(base + '/a', (route) => route.fulfill({ status: 409, json: { success: false, message } }));
   const confirmation = await openDeleteConfirm(page, '采购清单');
   await confirmation.getByRole('button', { name: /删\s*除/ }).click();
-  await expect(page.getByText(message)).toBeVisible();
+  await expect(page.locator('.ant-message-error')).toHaveText([message]);
   await expect(page.getByText('原始消息')).toBeVisible();
   await expect(page.getByLabel('最近聊天').getByText('采购清单', { exact: true })).toBeVisible();
 });
