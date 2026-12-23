@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import { XMarkdown } from '@ant-design/x-markdown';
 import '@ant-design/x-markdown/themes/light.css';
 import ChatNavigation from './ChatNavigation';
+import ChatThinking from './ChatThinking';
 
 // type
 import type { MessageListRef, useChat } from '@/hooks';
@@ -16,6 +17,13 @@ interface ChatMessagesProps {
 const ChatMessages = ({ chat }: ChatMessagesProps) => {
   const listRef = useRef<MessageListRef>(null);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const { messages, streaming_key } = chat;
+
+  // 首段回复到达前，沿用本轮助手消息的 key，仅在界面上占位。
+  const items =
+    streaming_key && messages.at(-1)?.role === 'user'
+      ? [...messages, { key: streaming_key, role: 'assistant' as const, content: '' }]
+      : messages;
 
   return (
     <MessageArea>
@@ -24,8 +32,8 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
         aria-label="聊天记录"
         aria-busy={chat.loadingMessages}
         tabIndex={0}
-        items={chat.messages}
-        roles={({ role, key }) => {
+        items={items}
+        roles={({ role, key, content }) => {
           // 用户消息保留原始文本格式。
           if (role === 'user') {
             return {
@@ -39,11 +47,13 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
           }
 
           // 助手消息使用 Markdown 渲染。
-          const streaming = chat.streaming_key !== undefined && key === chat.streaming_key;
+          const streaming = streaming_key !== undefined && key === streaming_key;
 
           return {
             placement: 'start',
             variant: 'borderless',
+            loading: streaming && !content.trim(),
+            loadingRender: () => <ChatThinking />,
             messageRender: (content: string) => (
               <XMarkdown
                 className="x-markdown-light"
@@ -58,7 +68,7 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
           };
         }}
       />
-      <ChatNavigation listRef={listRef} messages={chat.messages} />
+      <ChatNavigation listRef={listRef} messages={items} />
     </MessageArea>
   );
 };

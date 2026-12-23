@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Flex, Typography, Menu, Avatar, Space, theme, Popconfirm } from 'antd';
+import { Button, Flex, Typography, Menu, Avatar, Space, Spin, theme, Popconfirm } from 'antd';
 import { Conversations, type ConversationsProps } from '@ant-design/x';
 import { useRequest } from 'ahooks';
 import {
@@ -22,7 +22,7 @@ import type { MenuProps } from 'antd';
 import { deleteSession } from '@/services/sessions';
 
 // styled
-import { SiderStyled, ConversationsSpinStyled, SiderFooterStyled } from '../styled';
+import { SiderStyled, SiderFooterStyled } from '../styled';
 
 // 功能导航。
 const menuItems: MenuProps['items'] = [
@@ -144,17 +144,17 @@ const ChatSider = ({ chat }: ChatSiderProps) => {
       {/* 扩展栏 */}
       <Menu
         items={menuItems}
-        style={{ background: 'transparent' }}
+        style={{ paddingInline: 8, background: 'transparent', borderInlineEnd: 0 }}
         selectedKeys={chat.session_id ? [] : ['new']}
         onClick={({ key }) => {
           if (key === 'new') chat.handleSelect('');
         }}
       />
 
-      <ConversationsSpinStyled spinning={loading}>
-        {!collapsed && !loading && !error && !chats.length && (
-          <Typography.Text type="secondary" style={{ paddingInline: 20 }}>
-            暂无聊天记录
+      <Spin spinning={loading}>
+        {!collapsed && !loading && !error && (
+          <Typography.Text type="secondary" style={{ padding: '16px 20px 6px', fontSize: 12 }}>
+            {chats.length ? '最近聊天' : '暂无聊天记录'}
           </Typography.Text>
         )}
         <Conversations
@@ -168,7 +168,7 @@ const ChatSider = ({ chat }: ChatSiderProps) => {
           onActiveChange={chat.handleSelect}
           menu={conversationMenu}
         />
-      </ConversationsSpinStyled>
+      </Spin>
 
       {/* 底部 */}
       <SiderFooterStyled
@@ -179,7 +179,11 @@ const ChatSider = ({ chat }: ChatSiderProps) => {
         $borderColor={token.colorBorderSecondary}
       >
         <Space>
-          <Avatar size={28} icon={<UserOutlined />} />
+          <Avatar
+            size={28}
+            icon={<UserOutlined />}
+            style={{ color: token.colorPrimary, background: token.colorPrimaryBg }}
+          />
 
           <Typography.Text hidden={collapsed}>黑山老妖</Typography.Text>
         </Space>

@@ -1,6 +1,7 @@
-import styled from 'styled-components';
-import { Button, Flex, Layout, Spin } from 'antd';
+import styled, { keyframes } from 'styled-components';
+import { Button, Flex, Layout } from 'antd';
 import { Bubble } from '@ant-design/x';
+import { BorderBeam } from '@/components';
 
 export const HeaderStyled = styled(Layout.Header)`
   display: flex;
@@ -28,22 +29,40 @@ export const SiderStyled = styled(Layout.Sider)`
     height: 100%;
   }
 
-  .ant-spin-nested-loading {
-    flex: 1;
-    min-height: 0;
+  .ant-menu:not(.ant-menu-inline-collapsed) .ant-menu-item {
+    padding-inline: 8px;
   }
-`;
 
-/**
- * 消息列表
- */
-export const ConversationsSpinStyled = styled(Spin)`
+  .ant-menu .ant-menu-item-icon {
+    font-size: 16px;
+  }
+
+  .ant-spin-nested-loading,
   .ant-conversations {
     flex: 1;
     min-height: 0;
-    padding: 0 12px;
+  }
+
+  .ant-conversations {
+    gap: 2px;
+    padding: 0 12px 8px;
     overflow-y: auto;
     overscroll-behavior-y: none;
+
+    .ant-conversations-item {
+      height: 36px;
+      min-height: 36px;
+    }
+
+    .ant-conversations-label {
+      color: #414650;
+    }
+  }
+
+  .ant-menu-item-selected,
+  .ant-conversations-item-active {
+    background: #e8efff;
+    font-weight: 500;
   }
 `;
 
@@ -77,6 +96,31 @@ export const WelcomeStyled = styled(Flex)`
   }
 `;
 
+export const SenderFrame = styled(BorderBeam)`
+  flex-shrink: 0;
+  background: #fff;
+  box-shadow: 0 6px 20px #1717380d;
+  transition: box-shadow 0.25s;
+
+  .ant-sender {
+    border-radius: 24px;
+    border-color: #e6e6ef;
+    box-shadow: none;
+  }
+
+  &:focus-within {
+    box-shadow: 0 6px 24px #7862ff1a;
+
+    .ant-sender {
+      border-color: #b6a7ff;
+
+      &::after {
+        border-width: 1px;
+      }
+    }
+  }
+`;
+
 /**
  * 聊天列表
  */
@@ -101,6 +145,22 @@ export const MessageArea = styled.section`
   position: relative;
   flex: 1;
   min-height: 0;
+`;
+
+const shimmer = keyframes`
+  from { mask-position: 100% 0; }
+  to { mask-position: 0 0; }
+`;
+
+export const ThinkingStatus = styled(Flex)`
+  width: fit-content;
+  color: #707783;
+
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    mask-image: linear-gradient(110deg, #000 35%, #0006 50%, #000 65%);
+    mask-size: 240% 100%;
+    animation: ${shimmer} 1.8s linear infinite;
+  }
 `;
 
 export const QuestionNav = styled.nav`

@@ -43,6 +43,24 @@ test('首页可折叠侧栏，选择快捷操作只填写草稿', async ({ page 
   await expect(page.getByRole('textbox')).toHaveValue('帮我分析以下数据');
 });
 
+test('新聊天创建期间立即显示思考提示，创建失败后恢复草稿', async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  await page.route(base, async (route) => {
+    await pending.promise;
+    await route.fulfill(failed);
+  });
+  await page.goto('/');
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  const history = page.getByLabel('聊天记录');
+  await expect(history.getByText(user.content)).toBeVisible();
+  await expect(history.getByRole('status')).toHaveText('正在思考…');
+  pending.resolve();
+  await expect(history).toHaveCount(0);
+  await expect(input).toHaveValue(user.content);
+});
+
 test('首条提问创建聊天，完成后展示 Markdown，刷新后可从侧栏继续聊天', async ({ page }) => {
   const calls: unknown[] = [];
   let finished = false;

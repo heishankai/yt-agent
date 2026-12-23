@@ -31,7 +31,7 @@ async function startReply(page: Page) {
   await page.route(base + '/typing/runs', (route) => route.fulfill(ok({ job_id: '42' })));
   await page.goto('/');
   await page.getByText('打字测试', { exact: true }).click();
-  await expect(page.getByLabel('聊天记录')).toBeVisible();
+  await expect(page.getByLabel('聊天记录')).toHaveAttribute('aria-busy', 'false');
   const now = new Date('2026-01-01T10:00:00Z');
   await page.clock.install({ time: now });
   await page.clock.pauseAt(new Date(now.getTime() + 1000));
@@ -45,10 +45,28 @@ async function startReply(page: Page) {
       data: { delta },
     });
   await expect(page.locator('html')).toHaveAttribute('data-stream', 'open');
+  const thinking = page.getByLabel('聊天记录').getByRole('status');
+  await expect(thinking).toHaveText('正在思考…');
   await emit('好');
   await expect(preview).toHaveText('好');
+  await expect(thinking).toHaveCount(0);
   return { preview, emit };
 }
+
+test('重试和空白片段保留思考提示，切换会话不串台，停止后移除', async ({ page }) => {
+  const { emit } = await startReply(page);
+  const thinking = page.getByLabel('聊天记录').getByRole('status');
+  await emit();
+  await expect(thinking).toBeVisible();
+  await emit('  \n');
+  await expect(thinking).toBeVisible();
+  await page.getByText('新建聊天', { exact: true }).click();
+  await expect(thinking).toHaveCount(0);
+  await page.getByText('打字测试', { exact: true }).click();
+  await expect(thinking).toBeVisible();
+  await page.getByRole('button', { name: '停止回复' }).click();
+  await expect(thinking).toHaveCount(0);
+});
 
 test('增量回复完整显示组合表情，重置后不保留旧文字', async ({ page }) => {
   const { preview, emit } = await startReply(page);

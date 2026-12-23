@@ -15,6 +15,7 @@ const { Content } = Layout;
 
 const ChatPage = () => {
   const chat = useChat();
+  const showMessages = Boolean(chat.session_id || chat.loading);
 
   // 欢迎页面和聊天页面共用输入框。
   const sender = <ChatSender chat={chat} />;
@@ -40,11 +41,11 @@ const ChatPage = () => {
           style={{
             minHeight: 0,
             // 欢迎页在小窗口内可滚动，进入聊天后只滚动消息列表。
-            overflow: chat.session_id ? 'clip' : 'auto',
+            overflow: showMessages ? 'clip' : 'auto',
             overscrollBehaviorY: 'none',
           }}
         >
-          {chat.session_id ? (
+          {showMessages ? (
             <Flex vertical gap={16} style={{ height: '100%', paddingBottom: 24 }}>
               <ChatMessages key={chat.session_id} chat={chat} />
               <Flex vertical style={{ width: 'min(800px, 100% - 48px)', alignSelf: 'center' }}>
