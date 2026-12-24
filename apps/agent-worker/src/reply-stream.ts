@@ -1,11 +1,12 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { redisConfig } from '@yt-agent/config';
-import { replyChannel, replyPreviewKey, type ReplyDelta } from '@yt-agent/queue';
+import { replyChannel, replyPreviewKey, type ReplyDelta, type ToolProgress } from '@yt-agent/queue';
 import { Redis } from 'ioredis';
 
 const BATCH_MS = 50;
 const BATCH_CHARS = 2048;
 const MAX_BUFFER_CHARS = 65_536;
+const MAX_BUFFER_TOOLS = 256;
 const PREVIEW_TTL_SECONDS = 600;
 
 @Injectable()
@@ -24,7 +25,7 @@ export class ReplyPublisher implements OnModuleDestroy {
    * 每个 Worker 进程复用发布连接，每次执行只创建独立的缓冲区。
    * @param reply_message_id 助手消息 ID。
    * @param attempt 当前执行次数。
-   * @returns 本轮的正文回调和结束方法。
+   * @returns 本轮的预览回调和结束方法。
    */
   open(reply_message_id: string, attempt: number) {
     const channel = replyChannel(reply_message_id);
@@ -55,11 +56,11 @@ export class ReplyPublisher implements OnModuleDestroy {
  * 首段立即发送，后续按时间或长度合并。发送慢时只保留一份有限大小的待发正文。
  * @param attempt BullMQ 当前执行次数。
  * @param publish 保存并广播一份增量。
- * @returns write 接收 Pi 正文，flush 等待本轮最后一批发完。
+ * @returns write 接收 Pi 正文和工具进度，flush 等待本轮最后一批发完。
  */
 export function createReplyStream(attempt: number, publish: (packet: ReplyDelta) => Promise<void>) {
   let seq = 0;
-  let buffer = '';
+  let buffer: ReplyDelta | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: Promise<void> | undefined;
   let stopped = false;
@@ -71,14 +72,14 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
   async function drain(): Promise<void> {
     try {
       while (buffer && !timer) {
-        const delta = buffer;
-        buffer = '';
-        await publish({ attempt, seq: seq++, delta });
+        const packet = buffer;
+        buffer = undefined;
+        await publish(packet);
       }
     } catch {
       // 缺失一段后就无法拼出完整预览，等待浏览器读取最终记录。
       stopped = true;
-      buffer = '';
+      buffer = undefined;
       Logger.warn('实时片段发布失败，等待完整回复', 'ReplyStream');
     } finally {
       pending = undefined;
@@ -96,21 +97,21 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
     return pending ?? Promise.resolve();
   }
 
-  /**
-   * 首段立即发送，后续片段按时间或大小合并。
-   * @param delta Pi 本次生成的正文。
-   */
-  function write(delta: string): void {
-    if (!delta || stopped) return;
-    if (buffer.length + delta.length > MAX_BUFFER_CHARS) {
+  /** 首段和工具进度立即发送，连续正文按时间或大小合并。 */
+  function write(update: string | ToolProgress): void {
+    if (!update || stopped) return;
+    buffer ??= { attempt, seq: seq++, delta: '' };
+    if (typeof update === 'string') buffer.delta += update;
+    else (buffer.tools ??= []).push(update);
+
+    if (buffer.delta.length > MAX_BUFFER_CHARS || (buffer.tools?.length ?? 0) > MAX_BUFFER_TOOLS) {
       stopped = true;
-      buffer = '';
+      buffer = undefined;
       clearTimeout(timer);
       return;
     }
 
-    buffer += delta;
-    if (seq === 0 || buffer.length >= BATCH_CHARS) void flush();
+    if (buffer.seq === 0 || buffer.tools || buffer.delta.length >= BATCH_CHARS) void flush();
     else timer ??= setTimeout(flush, BATCH_MS);
   }
 

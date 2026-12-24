@@ -19,10 +19,22 @@ async function openSession(t, config) {
   return { session, agentDir };
 }
 
-test('Worker 能通过 pi-adapter 创建并释放 Pi 会话', async (t) => {
+test('Worker 使用 YT Agent 提示词且只开放北京时间工具', async (t) => {
   const { session } = await openSession(t);
   assert.ok(session.sessionId);
-  assert.deepEqual(session.getActiveToolNames(), []);
+  assert.deepEqual(session.getActiveToolNames(), ['get_current_time']);
+
+  assert.match(session.systemPrompt, /你是 YT Agent/);
+  assert.doesNotMatch(session.systemPrompt, /You are a coding assistant/);
+});
+
+test('时间工具跨日时按北京时间返回正文和结构化结果', async (t) => {
+  const { session } = await openSession(t);
+  const tool = session.getToolDefinition('get_current_time');
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-23T17:02:03Z') });
+  const { content, details } = await tool.execute('test', {});
+  assert.match(details.time, /^2026\/12\/24 0?1:02:03$/);
+  assert.deepEqual(content, [{ type: 'text', text: `北京时间 ${details.time}` }]);
 });
 
 test('百炼模型按会话在内存中注册，不覆盖其他会话的同名模型', async (t) => {

@@ -2,6 +2,14 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { test } = require('node:test');
 const { replyEvents } = require('../dist/modules/jobs/reply-events.js');
+const { parseDelta } = require('../dist/modules/jobs/reply-subscriber.js');
+
+test('工具预览只允许公开状态，错误字段和非法状态不影响正文', () => {
+  const tool = { tool_call_id: 'clock', label: '查询当前时间', status: 'failed' };
+  const packet = { attempt: 1, seq: 0, delta: '请稍后再试' };
+  const tools = [{ ...tool, args: {}, result: '内部诊断' }, null, { ...tool, status: 'unknown' }];
+  assert.deepEqual(parseDelta(JSON.stringify({ ...packet, tools })), { ...packet, tools: [tool] });
+});
 
 test('同一回复重试时重置预览，重复、漏序和过期片段不会拼进新正文', async (t) => {
   let receive;

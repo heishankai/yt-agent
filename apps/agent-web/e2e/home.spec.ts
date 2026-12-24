@@ -28,6 +28,163 @@ test.beforeEach(async ({ page }) => {
   await page.route(job + '/stream', (route) => route.fulfill(completed));
 });
 
+test('富文本模块加载失败时保留原文和输入框', async ({ page }) => {
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, reply])));
+  await page.goto('/');
+  const conversation = page.getByLabel('最近聊天').getByText(chat.title);
+  await expect(conversation).toBeVisible();
+  await page.route('**/*.async.js', (route) => route.abort());
+  await conversation.click();
+  await expect(page.getByLabel('聊天记录').getByRole('alert')).toContainText(reply.content);
+  await expect(page.getByRole('textbox')).toBeEditable();
+});
+
+test('公式按数学格式显示，普通金额仍保留原文', async ({ page }) => {
+  const content = '运费 $C = a \\times b$。\n\n单价 $12，总价 $36。';
+  await page.route(path + '/messages', (route) => route.fulfill(ok([{ ...reply, content }])));
+  await openChat(page);
+  const history = page.getByLabel('聊天记录');
+  await expect(history.locator('.katex')).toHaveCount(1);
+  await expect(history).toContainText('单价 $12，总价 $36。');
+});
+
+test('历史回复展示 Mermaid 图表和代码高亮，用户消息保留原文', async ({ page }) => {
+  const graph = '```mermaid\nflowchart LR\n  A[揽收] --> B[签收]\n```';
+  const content = '使用 `price` 计算费用。\n\n```ts\nconst price = 42;\n```\n\n' + graph;
+  await page.route(path + '/messages', (route) =>
+    route.fulfill(
+      ok([
+        { ...user, content: graph },
+        { ...reply, content },
+      ]),
+    ),
+  );
+  await openChat(page);
+  const history = page.getByLabel('聊天记录');
+  await expect(history.locator('[data-question]')).toHaveText(graph);
+  await expect(history.locator('p code')).toHaveText('price');
+  await expect(history.locator('pre code span').getByText('const', { exact: true }).first()).toBeVisible();
+  await expect(history.locator('.diagram-graph svg')).toContainText('签收');
+  await history.getByText('代码', { exact: true }).click();
+  await expect(history.locator('.diagram-code')).toContainText('flowchart LR');
+});
+
+test('Mermaid 语法错误时显示提示和源码，同一条回复里的其他图表照常渲染', async ({ page }) => {
+  const invalid = 'flowchart LR\nA[未闭合 --> B';
+  const content = ['```mermaid', invalid, '```', '', '```mermaid', 'flowchart LR', 'A --> B[签收]', '```'].join('\n');
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, { ...reply, content }])));
+  await openChat(page);
+  const history = page.getByLabel('聊天记录');
+  await expect(history.getByRole('alert')).toContainText('图表解析失败');
+  await expect(history.locator('pre code')).toContainText(invalid);
+  await expect(history.locator('.diagram-graph svg')).toContainText('签收');
+  await expect(history.getByRole('button', { name: '放大查看' })).toHaveCount(1);
+});
+
+test('右键不干扰图表缩放，窗口变化后保留倍率和相对位置', async ({ page }) => {
+  const content = '```mermaid\nflowchart LR\nA --> B\n```';
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, { ...reply, content }])));
+  await openChat(page);
+  await page.getByRole('button', { name: '放大查看' }).click();
+  const dialog = page.getByRole('dialog', { name: '图表预览' });
+  const svg = dialog.locator('.diagram-graph svg');
+  await expect(svg).toBeVisible();
+  await expect(dialog).not.toHaveClass(/ant-zoom/);
+  const scale = () => svg.evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+  const offset = () =>
+    svg.evaluate((el) => {
+      const bounds = el.getBoundingClientRect();
+      const frame = el.parentElement!.getBoundingClientRect();
+      return (bounds.left + bounds.width / 2 - frame.left) / frame.width - 0.5;
+    });
+  const zoomIn = dialog.getByRole('button', { name: '放大', exact: true });
+  await zoomIn.click();
+  await svg.click({ button: 'right' });
+  await expect.poll(scale).toBeCloseTo(1.25);
+  await zoomIn.click();
+  await expect.poll(scale).toBeCloseTo(1.5625);
+  await svg.hover();
+  await page.mouse.down();
+  await page.mouse.move(720, 360, { steps: 5 });
+  await page.mouse.up();
+  const before = await offset();
+  expect(before).toBeGreaterThan(0);
+  await page.setViewportSize({ width: 960, height: 640 });
+  await expect.poll(offset).toBeCloseTo(before);
+  await expect.poll(scale).toBeCloseTo(1.5625);
+  await dialog.getByText('代码', { exact: true }).click();
+  await expect(dialog.locator('.diagram-code')).toContainText('flowchart LR');
+  await expect(zoomIn).toBeHidden();
+  await dialog.getByText('图片', { exact: true }).click();
+  await expect(svg).toBeVisible();
+  await expect.poll(scale).toBeCloseTo(1.5625);
+  await expect.poll(offset).toBeCloseTo(before);
+  await dialog.getByRole('button', { name: '重置' }).click();
+  await expect.poll(scale).toBe(1);
+  await expect.poll(offset).toBeCloseTo(0);
+});
+
+test('长时序图可在页内弹窗缩放和重置，关闭后保留聊天阅读位置', async ({ page }) => {
+  const steps = Array.from({ length: 32 }, (_, i) => `    API->>Worker: 传输第 ${i + 1} 段任务进度`);
+  const content = ['```mermaid', 'sequenceDiagram', ...steps, '```'].join('\n');
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, { ...reply, content }])));
+  await openChat(page);
+  const history = page.locator('.ant-bubble-list-scroll-box');
+  const graph = history.locator('.diagram-graph');
+  const inlineHeight = () => graph.locator('svg').evaluate((el) => el.getBoundingClientRect().height);
+  await expect(graph.locator('svg')).toBeVisible();
+  await expect.poll(inlineHeight).toBeLessThan(await graph.evaluate((el) => el.clientHeight));
+  const initial = await inlineHeight();
+  await graph.hover();
+  await page.mouse.wheel(0, -150);
+  await expect.poll(() => history.evaluate((el) => el.scrollTop)).toBeLessThan(0);
+  expect(await inlineHeight()).toBeCloseTo(initial);
+
+  const preview = page.getByRole('button', { name: '放大查看' });
+  await preview.click();
+  const position = await history.evaluate((el) => el.scrollTop);
+  const dialog = page.getByRole('dialog', { name: '图表预览' });
+  const svg = dialog.locator('.diagram-graph svg');
+  const height = () => svg.evaluate((el) => el.getBoundingClientRect().height);
+  await expect(svg).toBeVisible();
+  expect(await page.evaluate(() => document.fullscreenElement)).toBeNull();
+  // 等弹窗入场动画结束，再记录图表的初始尺寸。
+  await expect(dialog).not.toHaveClass(/ant-zoom/);
+  await expect.poll(height).toBeGreaterThan(initial);
+  const fit = await height();
+  await dialog.getByRole('button', { name: '放大' }).click();
+  await expect.poll(height).toBeGreaterThan(fit);
+  await dialog.getByRole('button', { name: '缩小' }).click();
+  await expect.poll(height).toBeCloseTo(fit);
+
+  // 模拟 Chrome 触控板连续捏合，检查每一步均生效且指针下的内容不跳动。
+  const result = await svg.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const clientX = Math.round(rect.left + rect.width / 2);
+    const clientY = Math.round(rect.top + rect.height / 3);
+    const anchor = (clientY - rect.top) / rect.height;
+    const pinch = () => {
+      el.dispatchEvent(
+        new WheelEvent('wheel', { ctrlKey: true, deltaY: -1, clientX, clientY, bubbles: true, cancelable: true }),
+      );
+      return el.getBoundingClientRect();
+    };
+    const first = pinch();
+    const second = pinch();
+    return { first: first.height, second: second.height, drift: second.top + anchor * second.height - clientY };
+  });
+  expect(result.first).toBeGreaterThan(fit);
+  expect(result.first).toBeLessThan(fit * 1.05);
+  expect(result.second).toBeGreaterThan(result.first);
+  expect(Math.abs(result.drift)).toBeLessThan(1);
+  await dialog.getByRole('button', { name: '重置' }).click();
+  await expect.poll(height).toBeCloseTo(fit);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect(await inlineHeight()).toBeCloseTo(initial);
+  expect(await history.evaluate((el) => el.scrollTop)).toBe(position);
+});
+
 test('输入框切换模型，只影响当前聊天，刷新后沿用选择', async ({ page }) => {
   const prompts: unknown[] = [];
   await page.route(path + '/runs', (route) => {

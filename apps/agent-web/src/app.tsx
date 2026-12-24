@@ -1,10 +1,14 @@
 import type { ReactNode } from 'react';
-import { ConfigProvider } from 'antd';
+import { XProvider } from '@ant-design/x';
+import xZhCN from '@ant-design/x/locale/zh_CN';
+import 'antd/dist/reset.css';
 import { GlobalStyle } from './styles/GlobalStyle';
 import { theme } from './styles/theme';
 import zhCN from 'antd/locale/zh_CN';
 
 export { request } from './utils/request';
+
+const locale = { ...zhCN, ...xZhCN };
 
 /**
  * 在应用入口统一加载全局样式。
@@ -13,9 +17,9 @@ export { request } from './utils/request';
  */
 export function rootContainer(container: ReactNode) {
   return (
-    <ConfigProvider theme={theme} locale={zhCN}>
+    <XProvider theme={theme} locale={locale}>
       <GlobalStyle />
       {container}
-    </ConfigProvider>
+    </XProvider>
   );
 }

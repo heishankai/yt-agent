@@ -5,12 +5,16 @@ import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { modelConfig, type ModelProvider } from '@yt-agent/config';
 import {
   createAgentSession,
-  type AgentSession,
+  DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
+  SettingsManager,
   type SessionEntry,
   type SessionHeader,
+  type AgentSession,
 } from '@earendil-works/pi-coding-agent';
+import { systemPrompt } from './prompts/index.js';
+import { activeToolNames, customTools } from './tools/index.js';
 
 /** PostgreSQL 恢复 Pi 会话时需要的原生记录和续聊位置。 */
 export interface PiSessionSnapshot {
@@ -79,7 +83,25 @@ export async function createPiSession(
     else manager.branch(snapshot.leaf_entry_id);
   }
 
-  const options = { cwd, agentDir, sessionManager: manager, tools: [] };
+  const settingsManager = SettingsManager.create(cwd, agentDir);
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    settingsManager,
+    systemPromptOverride: () => systemPrompt,
+  });
+  await resourceLoader.reload();
+
+  const options = {
+    cwd,
+    agentDir,
+    settingsManager,
+    resourceLoader,
+    sessionManager: manager,
+    customTools,
+    tools: activeToolNames,
+  };
+
   if (!config) return (await createAgentSession(options)).session;
 
   const modelRuntime = await ModelRuntime.create({

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { workerConfig, type ModelProvider } from '@yt-agent/config';
 import { AgentMessage } from '@yt-agent/database';
+import type { ToolProgress } from '@yt-agent/queue';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
   'resolution-mode': 'import',
 };
@@ -55,7 +56,7 @@ export class SessionRunService {
    * 运行一轮对话。重复投递的任务直接复用已保存的回复。
    * @param task 本轮提问、模型选择和消息标识。
    * @param onStart 取得执行名额后通知调用方开始计时。
-   * @param onTextDelta 按生成顺序接收本轮新增的正文片段。
+   * @param onPreview 按生成顺序接收本轮正文和工具进度。
    * @param cancellation 用户主动停止生成的信号。
    * @returns 正常完成的回复正文，已保存中断片段时返回 null。
    * @throws 会话忙或用户名额已满时抛出 ChatCapacityBusy。模型或数据库出错时事务回滚。
@@ -63,7 +64,7 @@ export class SessionRunService {
   async run(
     task: TurnIds & { prompt: string; provider: ModelProvider },
     onStart?: () => void,
-    onTextDelta?: (delta: string) => void,
+    onPreview?: (update: string | ToolProgress) => void,
     cancellation?: AbortSignal,
   ): Promise<string | null> {
     const { runPromptWithSession } = await import('@yt-agent/pi-adapter');
@@ -99,8 +100,9 @@ export class SessionRunService {
           signal,
           onTextDelta(delta) {
             logFirstDelta(delta);
-            onTextDelta?.(delta);
+            onPreview?.(delta);
           },
+          onTool: (tool) => onPreview?.(tool),
         });
         return { result, savedCount };
       });

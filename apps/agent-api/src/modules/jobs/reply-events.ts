@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { replyChannel, type ReplyDelta } from '@yt-agent/queue';
+import { replyChannel, type ReplyDelta, type ToolProgress } from '@yt-agent/queue';
 import { parseDelta, type ReplySubscriber } from './reply-subscriber';
 
 const STATE_INTERVAL_MS = 1000;
@@ -11,7 +11,7 @@ const terminalStates = new Set(['completed', 'cancelled', 'failed', 'unknown']);
 /**
  * 每个页面独立检查片段顺序。新一轮尝试清空旧预览，缺少前文时等待数据库中的完整回复。
  * @param send 写入当前页面的 SSE 帧。
- * @returns 接收 Redis 正文片段的回调。
+ * @returns 接收 Redis 预览片段的回调。
  */
 function orderedPreview(send: (frame: string) => void) {
   let attempt = 0;
@@ -19,6 +19,7 @@ function orderedPreview(send: (frame: string) => void) {
 
   return (packets: ReplyDelta[]) => {
     let delta = '';
+    const tools: ToolProgress[] = [];
     for (const packet of packets) {
       if (packet.attempt < attempt) continue;
       if (packet.attempt > attempt) {
@@ -26,12 +27,17 @@ function orderedPreview(send: (frame: string) => void) {
         attempt = packet.attempt;
         expected = 0;
         delta = '';
+        tools.length = 0;
       }
       if (packet.seq !== expected) continue;
       expected++;
       delta += packet.delta;
+      if (packet.tools) tools.push(...packet.tools);
     }
-    if (delta) send(`event: delta\ndata: ${JSON.stringify({ delta })}\n\n`);
+    if (delta || tools.length) {
+      const data = { delta, tools: tools.length ? tools : undefined };
+      send(`event: delta\ndata: ${JSON.stringify(data)}\n\n`);
+    }
   };
 }
 

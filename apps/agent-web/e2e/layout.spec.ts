@@ -18,13 +18,17 @@ test('切换长会话时显示最新消息，重选当前会话保留阅读位�
   }
 
   await page.goto('/');
-  const history = page.locator('.ant-bubble-list');
+  const history = page.getByLabel('聊天记录').locator('.ant-bubble-list-scroll-box');
   const sidebar = page.getByLabel('最近聊天');
   for (const { title } of [chats[0], chats[1], chats[0]]) {
     await sidebar.getByText(title).click();
     await expect(history.getByText(`${title} 消息 39`)).toBeInViewport();
-    await expect.poll(() => history.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
-    await history.evaluate((el) => (el.scrollTop = 0));
+    await expect(page.getByRole('navigation', { name: '提问导航' }).getByRole('button').last()).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await expect.poll(() => history.evaluate((el) => Math.abs(el.scrollTop))).toBeLessThan(1);
+    await history.evaluate((el) => (el.scrollTop = -el.scrollHeight));
     await expect(history.getByText(`${title} 消息 0`, { exact: true })).toBeInViewport();
   }
 
@@ -48,7 +52,7 @@ test('两栏独立滚动，顶部、账户和输入框保持原位', async ({ pa
   await page.route(base + '/0/messages', (route) => route.fulfill({ json: { success: true, data: messages } }));
   await page.goto('/');
   const sidebar = page.getByLabel('最近聊天');
-  const history = page.getByLabel('聊天记录');
+  const history = page.getByLabel('聊天记录').locator('.ant-bubble-list-scroll-box');
   const input = page.getByRole('textbox');
   const header = page.getByRole('button', { name: '收起侧边栏' });
   const account = page.getByRole('group', { name: '用户信息' });
@@ -95,7 +99,7 @@ test('按提问导航、滚动高亮并回到最新消息，切换短会话清�
   await page.route(base + '/b/messages', (route) => route.fulfill(ok(messages.slice(0, 1))));
   await page.goto('/');
   const sidebar = page.getByLabel('最近聊天');
-  const history = page.getByLabel('聊天记录');
+  const history = page.getByLabel('聊天记录').locator('.ant-bubble-list-scroll-box');
   const nav = page.getByRole('navigation', { name: '提问导航' });
   const latest = page.getByRole('button', { name: '回到最新消息' });
   await sidebar.getByText('运输方案').click();
@@ -132,7 +136,7 @@ test('长提问目录跟随当前提问，键盘也能跳转', async ({ page }) 
   await page.goto('/');
   await page.getByLabel('最近聊天').getByText('长对话').click();
 
-  const history = page.getByLabel('聊天记录');
+  const history = page.getByLabel('聊天记录').locator('.ant-bubble-list-scroll-box');
   const buttons = page.getByRole('navigation', { name: '提问导航' }).getByRole('button');
   await expect(buttons.last()).toHaveAttribute('aria-current', 'true');
   await expect(buttons.last()).toBeInViewport({ ratio: 1 });

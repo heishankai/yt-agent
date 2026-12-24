@@ -1,4 +1,6 @@
-import type { ModelProvider } from '@yt-agent/types';
+import type { ModelProvider, ToolProgress } from '@yt-agent/types';
+
+export type { ToolProgress };
 
 export { AGENT_RUN_QUEUE } from './queue-names.js';
 
@@ -39,6 +41,8 @@ export interface ReplyDelta {
   seq: number;
   // 本次新生成的正文。
   delta: string;
+  // 与正文共用序号，刷新时按原顺序恢复工具进度。
+  tools?: ToolProgress[];
 }
 
 /**

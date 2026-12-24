@@ -1,7 +1,6 @@
-import { Button, Dropdown, Flex } from 'antd';
+import { BorderBeam, Button, Dropdown, Flex } from 'antd';
 import { DownOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Sender } from '@ant-design/x';
-import { SenderFrame } from '../styled';
+import { ChatInput } from '../styled';
 
 // type
 import type { useChat } from '@/hooks';
@@ -32,17 +31,17 @@ export default function ChatSender({ chat }: ChatSenderProps) {
   }));
 
   return (
-    <SenderFrame count={2} size={240} color={senderColors}>
-      <Sender
-        value={chat?.prompt}
-        loading={chat?.loading}
-        onChange={chat?.setPrompt}
-        onSubmit={chat?.handleSubmit}
-        onCancel={chat?.handleCancel}
+    <BorderBeam count={2} size={240} color={senderColors}>
+      <ChatInput
+        value={chat.prompt}
+        loading={chat.loading}
+        onChange={chat.setPrompt}
+        onSubmit={chat.handleSubmit}
+        onCancel={chat.handleCancel}
         placeholder="今天想帮你做些什么？"
         submitType="enter"
         autoSize={{ minRows: 3 }}
-        actions={false}
+        suffix={false}
         styles={{
           input: {
             fontSize: 16,
@@ -58,7 +57,7 @@ export default function ChatSender({ chat }: ChatSenderProps) {
             padding: '4px 12px 12px',
           },
         }}
-        footer={({ components: { SendButton, LoadingButton } }) => (
+        footer={(_, { components: { SendButton, LoadingButton } }) => (
           <Flex align="center" justify="space-between">
             {/* 附件入口 */}
             <Button type="text" aria-label="添加附件" icon={<PlusOutlined />} disabled />
@@ -90,6 +89,6 @@ export default function ChatSender({ chat }: ChatSenderProps) {
           </Flex>
         )}
       />
-    </SenderFrame>
+    </BorderBeam>
   );
 }

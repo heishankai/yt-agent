@@ -7,6 +7,13 @@ export interface ApiResponse<T> {
 
 export type ModelProvider = 'qwen' | 'openai';
 
+/** 面向用户的工具进度，不包含调用参数和返回值。 */
+export interface ToolProgress {
+  tool_call_id: string;
+  label: string;
+  status: 'running' | 'completed' | 'failed';
+}
+
 export interface ChatModel {
   provider: ModelProvider;
   name: string;

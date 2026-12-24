@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { redisConfig } from '@yt-agent/config';
-import type { ReplyDelta } from '@yt-agent/queue';
+import type { ReplyDelta, ToolProgress } from '@yt-agent/queue';
 import { Redis } from 'ioredis';
 
 type Listener = (packet: ReplyDelta) => void;
@@ -10,6 +10,15 @@ interface Subscription {
   ready: Promise<unknown>;
   // 每个打开的页面各有一个监听。
   listeners: Set<Listener>;
+}
+
+/** 只放行展示所需的字段，损坏的工具状态不影响同批正文。 */
+function parseTool(tool: ToolProgress): ToolProgress | undefined {
+  if (typeof tool?.tool_call_id !== 'string' || typeof tool.label !== 'string') return;
+  const { tool_call_id, label, status } = tool;
+  if (status === 'running' || status === 'completed' || status === 'failed') {
+    return { tool_call_id, label, status };
+  }
 }
 
 /**
@@ -23,7 +32,10 @@ export function parseDelta(raw: string): ReplyDelta | undefined {
     if (typeof packet?.delta !== 'string') return;
     if (!Number.isSafeInteger(packet.attempt) || packet.attempt < 1) return;
     if (!Number.isSafeInteger(packet.seq) || packet.seq < 0) return;
-    return packet;
+    const { attempt, seq, delta, tools } = packet;
+    const result: ReplyDelta = { attempt, seq, delta };
+    if (Array.isArray(tools)) result.tools = tools.map(parseTool).filter((tool) => tool !== undefined);
+    return result;
   } catch {
     return;
   }

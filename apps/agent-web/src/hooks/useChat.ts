@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
-import type { ModelProvider } from '@yt-agent/types';
+import type { ModelProvider, ToolProgress } from '@yt-agent/types';
 import { isNotFound, showError } from '@/utils/request';
 import { createSession, getChatModels, getChats, type SessionMessage } from '@/services/sessions';
 import { cancelPromptJob, submitPromptJob } from '@/services/jobs';
@@ -10,6 +10,7 @@ interface ChatRun {
   key: string; // 本轮预览气泡的标识
   controller: AbortController;
   job_id?: string;
+  tools?: ToolProgress[];
   stopping: boolean;
 }
 
@@ -44,7 +45,8 @@ async function followReply(id: string, chat: Chat) {
   if (!run?.job_id) return;
   const { signal } = run.controller;
   try {
-    await watchReply(id, run.job_id, signal, (content) => {
+    await watchReply(id, run.job_id, signal, (content, tools) => {
+      if (tools) run.tools = tools;
       chat.messages = content ? [...messages, { key: run.key, role: 'assistant', content }] : messages;
     });
     signal.throwIfAborted();
@@ -202,6 +204,7 @@ export default function useChat() {
     prompt: chat?.draft ?? '',
     messages: chat?.messages ?? [],
     streaming_key: chat?.run?.key,
+    tools: chat?.run?.stopping ? undefined : chat?.run?.tools,
     loading: Boolean(chat?.run),
     loadingMessages: history.loading,
     historyFailed: history.params[0] === session_id && Boolean(history.error),

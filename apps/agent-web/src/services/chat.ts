@@ -1,3 +1,4 @@
+import type { ToolProgress } from '@yt-agent/types';
 import { getSessionMessages, type SessionMessage } from './sessions';
 import { getJobStatus, openReplyStream } from './jobs';
 import { isNotFound } from '@/utils/request';
@@ -16,14 +17,20 @@ export async function readMessages(id: string) {
 }
 
 /**
- * 接收正文预览，连接中断时只查询原任务。
+ * 接收正文和工具进度，连接中断时只查询原任务。
  * @param id 会话 ID。
  * @param job_id 本轮任务 ID。
  * @param signal 停止接收信号。
- * @param preview 更新累计正文。
+ * @param preview 更新累计正文，工具状态变化时一并通知。
  */
-export function watchReply(id: string, job_id: string, signal: AbortSignal, preview: (text: string) => void) {
+export function watchReply(
+  id: string,
+  job_id: string,
+  signal: AbortSignal,
+  preview: (text: string, tools?: ToolProgress[]) => void,
+) {
   return new Promise<void>((resolve, reject) => {
+    const calls = new Map<string, ToolProgress>();
     let source: EventSource | undefined;
     let timer: number | undefined;
     let text = '';
@@ -71,6 +78,7 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
       if (closed || !source) return;
       source.close();
       source = undefined;
+      if (calls.size) preview(text, []);
       void poll();
     }
 
@@ -89,12 +97,15 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
       try {
         if (event.type === 'reset') {
           text = '';
-          return preview(text);
+          calls.clear();
+          return preview(text, []);
         }
-        const { delta, state } = JSON.parse(event.data);
+        const { delta, tools, state } = JSON.parse(event.data);
         if (event.type === 'delta' && typeof delta === 'string') {
           text += delta;
-          return preview(text);
+          // 按调用 ID 原位更新，同一工具并行调用时各自独立。
+          for (const tool of tools ?? []) calls.set(tool.tool_call_id, tool);
+          return preview(text, tools ? [...calls.values()] : undefined);
         }
         if (terminalStates.has(state)) return finish();
         if (state === 'failed' || !state) fallback();

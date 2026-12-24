@@ -1,7 +1,6 @@
-import styled, { keyframes } from 'styled-components';
+import styled from 'styled-components';
 import { Button, Flex, Layout } from 'antd';
-import { Bubble } from '@ant-design/x';
-import { BorderBeam } from '@/components';
+import { Bubble, Sender } from '@ant-design/x';
 
 export const HeaderStyled = styled(Layout.Header)`
   display: flex;
@@ -37,7 +36,7 @@ export const SiderStyled = styled(Layout.Sider)`
     font-size: 16px;
   }
 
-  .ant-spin-nested-loading,
+  .ant-layout-sider-children > .ant-spin,
   .ant-conversations {
     flex: 1;
     min-height: 0;
@@ -96,27 +95,19 @@ export const WelcomeStyled = styled(Flex)`
   }
 `;
 
-export const SenderFrame = styled(BorderBeam)`
+export const ChatInput = styled(Sender)`
   flex-shrink: 0;
   background: #fff;
-  box-shadow: 0 6px 20px #1717380d;
   transition: box-shadow 0.25s;
 
-  .ant-sender {
+  &.ant-sender.ant-sender-main {
     border-radius: 24px;
     border-color: #e6e6ef;
-    box-shadow: none;
-  }
+    box-shadow: 0 6px 20px #1717380d;
 
-  &:focus-within {
-    box-shadow: 0 6px 24px #7862ff1a;
-
-    .ant-sender {
+    &:focus-within {
       border-color: #b6a7ff;
-
-      &::after {
-        border-width: 1px;
-      }
+      box-shadow: 0 6px 24px #7862ff1a;
     }
   }
 `;
@@ -127,17 +118,85 @@ export const SenderFrame = styled(BorderBeam)`
 export const MessageList = styled(Bubble.List)`
   position: relative;
   height: 100%;
-  padding: 16px max(32px, (100% - 800px) / 2);
-  scroll-padding-block: 16px;
-  overscroll-behavior-y: none;
   overflow-wrap: anywhere;
 
-  && {
+  .ant-bubble-list-scroll-box {
+    scroll-padding-block: 16px;
+    overscroll-behavior-y: none;
     scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
   }
 
-  &::-webkit-scrollbar {
-    display: none;
+  .ant-bubble-list-scroll-content {
+    position: relative;
+    padding-inline: max(32px, (100% - 800px) / 2);
+  }
+
+  .diagram-root,
+  .ant-codeHighlighter {
+    --light-bg: transparent;
+  }
+
+  .ant-codeHighlighter:not(:last-child) {
+    margin-bottom: 16px;
+  }
+`;
+
+export const DiagramFrame = styled.div`
+  &:not(:last-child) {
+    margin-bottom: 16px;
+  }
+
+  .diagram-header {
+    flex-wrap: wrap;
+  }
+
+  .diagram-root .diagram-graph {
+    height: auto;
+    min-height: 160px;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+
+    &:active {
+      cursor: grabbing;
+    }
+
+    svg {
+      max-height: 60dvh;
+      transform-origin: center;
+      transform: var(--diagram-transform);
+    }
+  }
+
+  &[data-mode='preview'] {
+    height: 88dvh;
+
+    .diagram-header {
+      padding-inline-end: 56px;
+    }
+
+    .diagram-root {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .diagram-graph,
+    .diagram-code {
+      flex: 1;
+      min-height: 0;
+    }
+
+    .diagram-graph svg {
+      width: 100%;
+      height: 100%;
+      max-width: none !important;
+      max-height: 100%;
+    }
   }
 `;
 
@@ -147,19 +206,17 @@ export const MessageArea = styled.section`
   min-height: 0;
 `;
 
-const shimmer = keyframes`
-  from { mask-position: 100% 0; }
-  to { mask-position: 0 0; }
-`;
-
 export const ThinkingStatus = styled(Flex)`
-  width: fit-content;
-  color: #707783;
+  .ant-thought-chain-item {
+    padding: 0;
+  }
 
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    mask-image: linear-gradient(110deg, #000 35%, #0006 50%, #000 65%);
-    mask-size: 240% 100%;
-    animation: ${shimmer} 1.8s linear infinite;
+  @media (prefers-reduced-motion: reduce), (forced-colors: active) {
+    .ant-thought-chain-motion-blink,
+    .anticon-spin {
+      animation: none;
+      background-image: none;
+    }
   }
 `;
 

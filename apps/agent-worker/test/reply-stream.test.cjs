@@ -23,6 +23,25 @@ test('首段立即发出，后续片段按顺序合并，结束前清空缓冲�
   assert.deepEqual(sent[1], { attempt: 2, seq: 1, delta: '第二段第三段' });
 });
 
+test('工具开始立即发布，慢连接下结束事件和正文共用有序缓冲区', async () => {
+  const sent = [];
+  const gate = Promise.withResolvers();
+  const stream = createReplyStream(1, async (packet) => {
+    sent.push(packet);
+    await gate.promise;
+  });
+  const start = { tool_call_id: 'a', label: '查询当前时间', status: 'running' };
+  const end = { ...start, status: 'completed' };
+  stream.write(start);
+  assert.deepEqual(sent, [{ attempt: 1, seq: 0, delta: '', tools: [start] }]);
+  stream.write(end);
+  stream.write('现在');
+  stream.write('是');
+  gate.resolve();
+  await stream.flush();
+  assert.deepEqual(sent[1], { attempt: 1, seq: 1, delta: '现在是', tools: [end] });
+});
+
 test('预览发布异常时停止推送，任务本身仍可结束', async () => {
   let calls = 0;
   const stream = createReplyStream(1, async () => {

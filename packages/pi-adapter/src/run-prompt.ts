@@ -1,11 +1,7 @@
 import { contentText } from '@earendil-works/pi-ai';
 import type { AgentSession, SessionStats } from '@earendil-works/pi-coding-agent';
+import type { ToolProgress } from '@yt-agent/types';
 import { withPiSession, type PiSessionOptions, type PiSessionSnapshot } from './session.js';
-
-/**
- * 接收 Pi 当前事件新增的正文片段。
- */
-type OnTextDelta = (delta: string) => void;
 
 /**
  * 一轮对话结束后，Worker 用于保存消息和恢复会话的数据。
@@ -24,7 +20,8 @@ interface PromptResult {
 }
 
 interface PromptOptions extends PiSessionOptions {
-  onTextDelta?: OnTextDelta;
+  onTextDelta?: (delta: string) => void;
+  onTool?: (tool: ToolProgress) => void;
   signal?: AbortSignal | undefined;
 }
 
@@ -39,11 +36,11 @@ export async function runPrompt(prompt: string, options: Pick<PromptOptions, 'pr
 export async function runPromptWithSession(prompt: string, options: PromptOptions = {}): Promise<PromptResult> {
   if (!prompt.trim()) throw new Error('prompt 不能为空');
 
-  const { onTextDelta, signal } = options;
+  const { signal } = options;
   return withPiSession(options, async (session) => {
     const previousLeaf = session.sessionManager.getLeafId();
     const before = session.getSessionStats().tokens;
-    await sendPrompt(session, prompt, onTextDelta, signal);
+    await sendPrompt(session, prompt, options);
 
     const { text, cancelled, model_id } = readReply(session, signal);
     return {
@@ -69,12 +66,11 @@ function readUsage(session: AgentSession, before: SessionStats['tokens'], model_
   };
 }
 
-/** 向 Pi 发送提问，按需转发流式正文。 */
+/** Pi 负责执行工具，预览只转发正文和工具的公开状态。 */
 async function sendPrompt(
   session: AgentSession,
   prompt: string,
-  onTextDelta?: OnTextDelta,
-  signal?: AbortSignal,
+  { onTextDelta, onTool, signal }: PromptOptions,
 ): Promise<void> {
   signal?.throwIfAborted();
   const abort = () => {
@@ -83,11 +79,20 @@ async function sendPrompt(
   };
   signal?.addEventListener('abort', abort, { once: true });
   const unsubscribe =
-    onTextDelta &&
+    (onTextDelta || onTool) &&
     session.subscribe((event) => {
-      if (signal?.aborted || event.type !== 'message_update') return;
-      const update = event.assistantMessageEvent;
-      if (update.type === 'text_delta' && update.delta) onTextDelta(update.delta);
+      if (signal?.aborted) return;
+      if (event.type === 'message_update') {
+        const update = event.assistantMessageEvent;
+        if (update.type === 'text_delta' && update.delta) onTextDelta?.(update.delta);
+      }
+      if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
+        onTool?.({
+          tool_call_id: event.toolCallId,
+          label: session.getToolDefinition(event.toolName)?.label ?? event.toolName,
+          status: event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed',
+        });
+      }
     });
 
   try {
