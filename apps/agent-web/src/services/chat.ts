@@ -2,14 +2,17 @@ import { getSessionMessages, type SessionMessage } from './sessions';
 import { getJobStatus, openReplyStream } from './jobs';
 import { isNotFound } from '@/utils/request';
 
+const terminalStates = new Set(['completed', 'cancelled', 'unknown']);
+
 export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & { key: string };
 
 /**
  * 将数据库记录转换为聊天气泡。
  */
-export async function readMessages(id: string): Promise<ChatMessage[]> {
+export async function readMessages(id: string) {
   const rows = await getSessionMessages(id);
-  return rows.map(({ id: key, role, content }) => ({ key, role, content }));
+  const messages = rows.map(({ id: key, role, content }) => ({ key, role, content }));
+  return { messages, run: rows.at(-1)?.run };
 }
 
 /**
@@ -52,7 +55,7 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
         if (closed) return;
         if (!res.data) return finish(new Error('查询任务失败'));
         const { state, failure_message } = res.data;
-        if (state === 'completed' || state === 'unknown') return finish();
+        if (terminalStates.has(state)) return finish();
         if (state === 'failed') return finish(new Error(failure_message || '回复失败'));
         timer = window.setTimeout(poll, 1000);
       } catch (error) {
@@ -93,7 +96,7 @@ export function watchReply(id: string, job_id: string, signal: AbortSignal, prev
           text += delta;
           return preview(text);
         }
-        if (state === 'completed' || state === 'unknown') return finish();
+        if (terminalStates.has(state)) return finish();
         if (state === 'failed' || !state) fallback();
       } catch {
         fallback();

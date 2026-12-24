@@ -21,7 +21,7 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
 
   // 首段回复到达前，沿用本轮助手消息的 key，仅在界面上占位。
   const items =
-    streaming_key && messages.at(-1)?.role === 'user'
+    streaming_key && !chat.stopping && messages.at(-1)?.role === 'user'
       ? [...messages, { key: streaming_key, role: 'assistant' as const, content: '' }]
       : messages;
 

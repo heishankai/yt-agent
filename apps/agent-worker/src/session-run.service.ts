@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { workerConfig } from '@yt-agent/config';
+import { workerConfig, type ModelProvider } from '@yt-agent/config';
 import { AgentMessage } from '@yt-agent/database';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
   'resolution-mode': 'import',
@@ -8,6 +8,7 @@ import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapt
 import { DataSource, type EntityManager, IsNull } from 'typeorm';
 
 import { ChatCapacityBusy, ChatLease } from './chat-lease';
+import { rethrowPreparationError, retrySave } from './database-retry';
 
 /**
  * 沿用 Pi 适配器的返回类型，避免在 Worker 重复定义节点字段。
@@ -52,62 +53,77 @@ export class SessionRunService {
 
   /**
    * 运行一轮对话。重复投递的任务直接复用已保存的回复。
-   * @param session_id 已校验归属的会话 ID。
-   * @param reply_message_id 本轮预留的助手回复 ID。
-   * @param prompt 用户本轮提问。
-   * @param user_message_id 已保存的用户消息 ID，旧任务可省略。
+   * @param task 本轮提问、模型选择和消息标识。
    * @param onStart 取得执行名额后通知调用方开始计时。
    * @param onTextDelta 按生成顺序接收本轮新增的正文片段。
-   * @returns 已保存的助手回复正文。
+   * @param cancellation 用户主动停止生成的信号。
+   * @returns 正常完成的回复正文，已保存中断片段时返回 null。
    * @throws 会话忙或用户名额已满时抛出 ChatCapacityBusy。模型或数据库出错时事务回滚。
    */
   async run(
-    session_id: string,
-    reply_message_id: string,
-    prompt: string,
-    user_message_id?: string,
+    task: TurnIds & { prompt: string; provider: ModelProvider },
     onStart?: () => void,
     onTextDelta?: (delta: string) => void,
-  ): Promise<string> {
+    cancellation?: AbortSignal,
+  ): Promise<string | null> {
     const { runPromptWithSession } = await import('@yt-agent/pi-adapter');
-    const ids = { session_id, reply_message_id, user_message_id };
+    const { prompt, provider, ...ids } = task;
+    const { session_id } = ids;
 
     const lease = new ChatLease(this.dataSource, session_id);
 
-    const prepared = await this.dataSource.transaction(async (tx) => {
-      const session = await this.lockSession(tx, session_id);
-      const existing = await this.findReply(tx, ids);
-      if (existing) return existing.content;
-      await lease.acquire(tx, session.tenant_id, session.principal_id, this.userLimit);
-      return session;
-    });
+    const prepared = await this.dataSource
+      .transaction(async (tx) => {
+        const session = await this.lockSession(tx, session_id);
+        const existing = await this.findReply(tx, ids);
+        if (existing) return existing.content;
+        await lease.acquire(tx, session.tenant_id, session.principal_id, this.userLimit);
+        return session;
+      })
+      .catch(rethrowPreparationError);
     if (typeof prepared === 'string') return prepared;
 
     try {
       // 执行权已提交，读取历史后立即归还连接。模型等待期间仅在续期时访问数据库。
-      const { result, savedCount } = await lease.whileActive(async (signal) => {
+      const { result, savedCount } = await lease.whileActive(async (leaseSignal) => {
+        const signal = cancellation ? AbortSignal.any([leaseSignal, cancellation]) : leaseSignal;
+        signal.throwIfAborted();
+        const previous = await this.loadSnapshot(session_id, prepared).catch(rethrowPreparationError);
+        signal.throwIfAborted();
         onStart?.();
-        const previous = await this.loadSnapshot(session_id, prepared);
         const savedCount = previous?.entries.length ?? 0;
         const logFirstDelta = this.createFirstDeltaLogger(ids);
-        const result = await runPromptWithSession(
-          prompt,
+        const result = await runPromptWithSession(prompt, {
           previous,
-          (delta) => {
+          provider,
+          signal,
+          onTextDelta(delta) {
             logFirstDelta(delta);
             onTextDelta?.(delta);
           },
-          signal,
-        );
+        });
         return { result, savedCount };
       });
 
-      await this.dataSource.transaction(async (tx) => {
-        await lease.finish(tx, prepared.leaf_entry_id);
-        await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
-        await this.saveMessages(tx, ids, result);
-      });
-      return result.text;
+      await retrySave((retry) =>
+        this.dataSource.transaction(async (tx) => {
+          // 提交后连接中断时，先确认上一笔事务是否已经生效。
+          if (retry && (await this.findReply(tx, ids))) return;
+          await lease.finish(tx, prepared.leaf_entry_id);
+          await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
+          await this.saveMessages(tx, ids, result);
+          await tx.insert('agent.token_usage', {
+            ...result.usage,
+            tenant_id: prepared.tenant_id,
+            principal_id: prepared.principal_id,
+            session_id,
+            reply_message_id: ids.reply_message_id,
+            pi_entry_id: result.assistant_entry_id,
+            provider,
+          });
+        }),
+      );
+      return result.cancelled ? null : result.text;
     } catch (error) {
       await lease.release();
       throw error;

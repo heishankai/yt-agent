@@ -17,7 +17,7 @@ interface Subscription {
  * @param raw Redis 收到的原始消息。
  * @returns 有效的回复片段，格式不符时返回 undefined。
  */
-function parseDelta(raw: string): ReplyDelta | undefined {
+export function parseDelta(raw: string): ReplyDelta | undefined {
   try {
     const packet: ReplyDelta = JSON.parse(raw);
     if (typeof packet?.delta !== 'string') return;

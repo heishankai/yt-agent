@@ -1,5 +1,5 @@
 import { Controller, Get, HttpCode, HttpStatus, Param, Post, BadRequestException, Body } from '@nestjs/common';
-import { JobsService } from './jobs.service';
+import { JobsService, selectProvider } from './jobs.service';
 
 @Controller('jobs')
 export class JobsController {
@@ -22,12 +22,12 @@ export class JobsController {
    */
   @Post('prompt')
   @HttpCode(HttpStatus.ACCEPTED)
-  submitPrompt(@Body('prompt') prompt: unknown) {
+  submitPrompt(@Body('prompt') prompt: unknown, @Body('provider') provider: unknown) {
     if (typeof prompt !== 'string' || !prompt.trim()) {
       throw new BadRequestException('prompt 不能为空');
     }
 
-    return this.jobsService.submitPrompt({ prompt });
+    return this.jobsService.submitPrompt({ prompt, provider: selectProvider(provider) });
   }
 
   /**

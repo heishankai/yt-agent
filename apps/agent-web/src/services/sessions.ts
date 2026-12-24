@@ -1,6 +1,11 @@
 import { request } from '@umijs/max';
 import { API_PREFIX } from '@yt-agent/constants';
-import type { ApiResponse } from '@yt-agent/types';
+import type { ApiResponse, ChatModel, ModelProvider } from '@yt-agent/types';
+
+export async function getChatModels(): Promise<ChatModel[]> {
+  const res = await request<ApiResponse<ChatModel[]>>(`${API_PREFIX}/sessions/models`);
+  return res.data ?? [];
+}
 
 interface SessionItem {
   id: string;
@@ -41,6 +46,7 @@ export async function createSession(): Promise<SessionItem> {
 
 export interface SessionMessage {
   id: string;
+  run?: { job_id: string; stopping: boolean; provider: ModelProvider };
   session_id: string;
   pi_entry_id: string | null;
   role: 'user' | 'assistant';

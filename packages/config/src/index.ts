@@ -1,3 +1,6 @@
+import type { ChatModel, ModelProvider } from '@yt-agent/types';
+export type { ModelProvider };
+
 type Env = NodeJS.ProcessEnv;
 
 /** 读取必需值或采用默认值，保留密码等原值中的空格。 */
@@ -38,14 +41,56 @@ export function postgresConfig(env: Env = process.env) {
   };
 }
 
-/** 验证模型服务地址和凭据。Pi 按环境变量名直接读取密钥。 */
-export function modelConfig(env: Env = process.env) {
-  const baseUrl = setting(env, 'BASE_URL').trim();
-  if (!URL.canParse(baseUrl) || !['https:', 'http:'].includes(new URL(baseUrl).protocol)) {
-    throw new Error('BASE_URL 必须是有效的 HTTP 或 HTTPS 地址');
+interface ProviderConfig {
+  name: string;
+  prefix: string;
+  piProvider: string;
+  defaultUrl?: string;
+  defaultModel?: string;
+}
+
+// 模型列表按优先级返回，未指定模型时使用首个可用项。
+const providers: Record<ModelProvider, ProviderConfig> = {
+  openai: {
+    name: 'OpenAI',
+    prefix: 'OPENAI_',
+    piProvider: 'openai',
+    defaultUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-6.3-astra',
+  },
+  qwen: { name: '千问', prefix: '', piProvider: 'dashscope' },
+};
+
+function readModelConfig(env: Env, provider: ModelProvider) {
+  const { prefix, piProvider, defaultUrl, defaultModel } = providers[provider];
+  const baseUrl = setting(env, prefix + 'BASE_URL', defaultUrl).trim();
+  const url = URL.parse(baseUrl);
+  if (!url || !['https:', 'http:'].includes(url.protocol)) {
+    throw new Error(`${prefix}BASE_URL 必须是有效的 HTTP 或 HTTPS 地址`);
   }
-  setting(env, 'API_KEY');
-  return { baseUrl, modelId: setting(env, 'MODAL').trim() };
+  setting(env, prefix + 'API_KEY');
+  const modelId = setting(env, prefix + 'MODAL', defaultModel).trim();
+  return { baseUrl, modelId, piProvider };
+}
+
+/** 浏览器只接收选项和配置状态。 */
+export function chatModels(env: Env = process.env): ChatModel[] {
+  return (Object.keys(providers) as ModelProvider[]).map((provider) => {
+    const name = providers[provider].name;
+    try {
+      const { modelId } = readModelConfig(env, provider);
+      return { provider, name, model_id: modelId, available: true };
+    } catch {
+      return { provider, name, model_id: '', available: false };
+    }
+  });
+}
+
+/** 显式选择的模型配置有误时直接报错，避免把对话发送给其他服务。 */
+export function modelConfig(env: Env = process.env, provider?: ModelProvider) {
+  const selected = provider ?? chatModels(env).find((item) => item.available)?.provider;
+  if (!selected) throw new Error('请配置 OpenAI 或千问模型');
+  return readModelConfig(env, selected);
 }
 
 /**

@@ -1,0 +1,123 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
+import { modelConfig, type ModelProvider } from '@yt-agent/config';
+import {
+  createAgentSession,
+  type AgentSession,
+  ModelRuntime,
+  SessionManager,
+  type SessionEntry,
+  type SessionHeader,
+} from '@earendil-works/pi-coding-agent';
+
+/** PostgreSQL 恢复 Pi 会话时需要的原生记录和续聊位置。 */
+export interface PiSessionSnapshot {
+  header: SessionHeader;
+  entries: SessionEntry[];
+  leaf_entry_id: string | null;
+}
+
+// Pi 构建模型上下文时会跳过 aborted。续聊时只带上用户看到的部分正文，
+// 不重放中断的工具调用或推理内容，数据库中的原始节点保留中断原因。
+function restoreEntry(entry: SessionEntry): SessionEntry {
+  if (entry.type !== 'message' || entry.message.role !== 'assistant' || entry.message.stopReason !== 'aborted') {
+    return entry;
+  }
+  const content = entry.message.content.filter((part) => part.type === 'text');
+  if (!content.length) return entry;
+  const message = { ...entry.message, content, stopReason: 'stop' as const };
+  delete message.errorMessage;
+  return { ...entry, message };
+}
+
+type ModelConfig = ReturnType<typeof modelConfig>;
+
+/** OpenAI 复用 Pi 内置模型，百炼通过兼容接口注册到本轮运行时。 */
+function resolveModel(runtime: ModelRuntime, { piProvider, baseUrl, modelId }: ModelConfig) {
+  if (piProvider === 'dashscope') {
+    runtime.registerProvider(piProvider, {
+      baseUrl,
+      api: 'openai-completions',
+      apiKey: '$API_KEY',
+      // 沿用 Pi 读取 models.json 时为自定义模型补齐的默认值。
+      models: [
+        {
+          id: modelId,
+          name: modelId,
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 16_384,
+        },
+      ],
+    });
+  } else if (runtime.getModel(piProvider, modelId)?.baseUrl !== baseUrl) {
+    runtime.registerProvider(piProvider, { baseUrl });
+  }
+
+  const model = runtime.getModel(piProvider, modelId);
+  if (!model || model.baseUrl !== baseUrl) throw new Error(`Pi 未选中配置的模型：${modelId}`);
+  return model;
+}
+
+/** 恢复会话并指定本轮模型。调用方负责释放会话和模型运行时。 */
+export async function createPiSession(
+  cwd: string,
+  agentDir: string,
+  snapshot?: PiSessionSnapshot,
+  config?: ModelConfig,
+) {
+  const manager = snapshot
+    ? SessionManager.inMemory(cwd, undefined, [snapshot.header, ...snapshot.entries.map(restoreEntry)])
+    : SessionManager.inMemory(cwd);
+
+  if (snapshot) {
+    if (snapshot.leaf_entry_id === null) manager.resetLeaf();
+    else manager.branch(snapshot.leaf_entry_id);
+  }
+
+  const options = { cwd, agentDir, sessionManager: manager, tools: [] };
+  if (!config) return (await createAgentSession(options)).session;
+
+  const modelRuntime = await ModelRuntime.create({
+    credentials: new InMemoryCredentialStore(),
+    modelsPath: null,
+    refreshOnCreate: false,
+  });
+  try {
+    const model = resolveModel(modelRuntime, config);
+    const { session } = await createAgentSession({ ...options, modelRuntime, model });
+    return session;
+  } catch (error) {
+    await modelRuntime.dispose();
+    throw error;
+  }
+}
+
+export interface PiSessionOptions {
+  previous?: PiSessionSnapshot | undefined;
+  provider?: ModelProvider;
+}
+
+/** 每轮独立的 Pi 工作目录，成功、失败和中止时都释放会话并清理文件。 */
+export async function withPiSession<T>(
+  { previous, provider }: PiSessionOptions,
+  run: (session: AgentSession) => Promise<T>,
+): Promise<T> {
+  const config = modelConfig(process.env, provider);
+  const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
+  try {
+    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config);
+    try {
+      return await run(session);
+    } finally {
+      session.dispose();
+      await session.modelRuntime.dispose();
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}

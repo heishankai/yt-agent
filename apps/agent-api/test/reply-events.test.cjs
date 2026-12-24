@@ -16,6 +16,7 @@ test('同一回复重试时重置预览，重复、漏序和过期片段不会�
     },
     'reply-id',
     async () => 'active',
+    async () => [],
   );
   const frames = [];
   stream.on('data', (frame) => frames.push(frame.toString()));
@@ -38,12 +39,58 @@ test('同一回复重试时重置预览，重复、漏序和过期片段不会�
   ]);
 });
 
+test('恢复期间收到的广播与缓存重叠时，首段不重复且不漏后续正文', async () => {
+  const packet = (seq, delta) => ({ attempt: 1, seq, delta });
+  let receive;
+  const stream = replyEvents(
+    {
+      listen(_, listener) {
+        receive = listener;
+        return { ready: Promise.resolve(), close() {} };
+      },
+    },
+    'reply-id',
+    async () => 'completed',
+    async () => {
+      receive(packet(1, '乙'));
+      receive(packet(2, '丙'));
+      return [packet(0, '甲'), packet(1, '乙')].map((item) => JSON.stringify(item));
+    },
+  );
+  assert.equal(
+    (await Array.fromAsync(stream)).join(''),
+    'event: delta\ndata: {"delta":"甲乙丙"}\n\nevent: state\ndata: {"state":"completed"}\n\n',
+  );
+});
+
+test('恢复超过缓冲区的长回复后，继续接收后续增量和完成状态', async () => {
+  const delta = '长回复'.repeat(16000);
+  let receive;
+  const stream = replyEvents(
+    {
+      listen(_, listener) {
+        receive = listener;
+        return { ready: Promise.resolve(), close() {} };
+      },
+    },
+    'reply-id',
+    async () => 'completed',
+    async () => [JSON.stringify({ attempt: 1, seq: 0, delta })],
+  );
+  await once(stream, 'readable');
+  receive({ attempt: 1, seq: 1, delta: '尾段' });
+  const frames = (await Array.fromAsync(stream)).join('');
+  assert.ok(frames.includes(delta));
+  assert.match(frames, /尾段[\s\S]+completed/);
+});
+
 test('订阅失败时结束 SSE 并释放监听，让客户端回退到状态查询', async (t) => {
   const close = t.mock.fn();
   const stream = replyEvents(
     { listen: () => ({ ready: Promise.reject(new Error('断线')), close }) },
     'reply-id',
     async () => 'active',
+    async () => [],
   );
   assert.deepEqual(await Array.fromAsync(stream), []);
   assert.equal(close.mock.callCount(), 1);
@@ -53,10 +100,15 @@ test('页面关闭后，即使状态查询刚刚返回也不会继续推送或�
   const close = t.mock.fn();
   const query = Promise.withResolvers();
   const started = Promise.withResolvers();
-  const stream = replyEvents({ listen: () => ({ ready: Promise.resolve(), close }) }, 'reply-id', () => {
-    started.resolve();
-    return query.promise;
-  });
+  const stream = replyEvents(
+    { listen: () => ({ ready: Promise.resolve(), close }) },
+    'reply-id',
+    () => {
+      started.resolve();
+      return query.promise;
+    },
+    async () => [],
+  );
   const data = t.mock.fn();
   stream.on('data', data);
   await started.promise;

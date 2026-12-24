@@ -1,35 +1,120 @@
-import { useState } from 'react';
-import { useReactive, useRequest, useUnmount } from 'ahooks';
-import { showError } from '@/utils/request';
-import { createSession, getChats } from '@/services/sessions';
-import { submitPromptJob } from '@/services/jobs';
+import { useEffect, useState } from 'react';
+import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
+import type { ModelProvider } from '@yt-agent/types';
+import { isNotFound, showError } from '@/utils/request';
+import { createSession, getChatModels, getChats, type SessionMessage } from '@/services/sessions';
+import { cancelPromptJob, submitPromptJob } from '@/services/jobs';
 import { readMessages, watchReply, type ChatMessage } from '@/services/chat';
+
+interface ChatRun {
+  key: string; // 本轮预览气泡的标识
+  controller: AbortController;
+  job_id?: string;
+  stopping: boolean;
+}
 
 interface Chat {
   draft: string; // 输入草稿
   messages: ChatMessage[]; // 消息列表
-  run?: AbortController; // 当前任务的接收控制器
-  streaming_key?: string; // 正在输出的助手消息 ID
+  run?: ChatRun;
+}
+
+type ModelChoices = Record<string, ModelProvider | undefined>;
+
+/** 每个标签页独立记住各会话的模型，空 ID 对应尚未发送的草稿。 */
+function useChatModels(id: string) {
+  const { data: models = [] } = useRequest(getChatModels);
+  const [choices, setChoices] = useSessionStorageState<ModelChoices>('yt-agent:models', { defaultValue: {} });
+  const model = models.find((item) => item.provider === choices[id]) ?? models.find((item) => item.available);
+
+  function updateModels(changes: ModelChoices) {
+    setChoices((saved) => ({ ...saved, ...changes }));
+  }
+
+  return { models, model, updateModels };
+}
+
+function createRun(saved?: SessionMessage['run']): ChatRun {
+  return { key: crypto.randomUUID(), controller: new AbortController(), stopping: false, ...saved };
+}
+
+/** 新提交和刷新恢复共用同一个订阅流程。提问已经在消息列表中。 */
+async function followReply(id: string, chat: Chat) {
+  const { run, messages } = chat;
+  if (!run?.job_id) return;
+  const { signal } = run.controller;
+  try {
+    await watchReply(id, run.job_id, signal, (content) => {
+      chat.messages = content ? [...messages, { key: run.key, role: 'assistant', content }] : messages;
+    });
+    signal.throwIfAborted();
+    const history = await readMessages(id);
+    if (!signal.aborted) chat.messages = history.messages;
+  } catch (error) {
+    if (!signal.aborted) showError(error);
+  } finally {
+    if (chat.run === run) chat.run = undefined;
+  }
+}
+
+async function requestStop(id: string, run: ChatRun) {
+  if (!run.job_id) return;
+  try {
+    await cancelPromptJob(id, run.job_id);
+  } catch (error) {
+    run.stopping = false;
+    showError(error);
+  }
 }
 
 /**
  * 管理聊天状态，切换会话时保留草稿和正在接收的回复。
  */
 export default function useChat() {
-  const [session_id, setSessionId] = useState('');
+  const [resumeId, setResumeId] = useSessionStorageState('yt-agent:running-chat', { defaultValue: '' });
+  const [session_id, setSessionId] = useState(resumeId);
   const recent = useRequest(getChats);
+  const { models, model, updateModels } = useChatModels(session_id);
   const chats = useReactive<Record<string, Chat>>({ '': { draft: '', messages: [] } });
   const chat = chats[session_id];
 
-  useUnmount(() => Object.values(chats).forEach((item) => item.run?.abort()));
+  function selectModel(provider: ModelProvider) {
+    if (!chat?.run) updateModels({ [session_id]: provider });
+  }
+
+  useUnmount(() => Object.values(chats).forEach((item) => item.run?.controller.abort()));
+
+  function handleCancel() {
+    const run = chat?.run;
+    if (!run || run.stopping) return;
+    run.stopping = true;
+    void requestStop(session_id, run);
+  }
 
   const history = useRequest(readMessages, {
     manual: true,
-    onSuccess(messages, [id]) {
+    onSuccess({ messages, run }, [id]) {
       chats[id] = { draft: chats[id]?.draft ?? '', messages };
+      if (run) {
+        updateModels({ [id]: run.provider });
+        chats[id].run = createRun(run);
+        void followReply(id, chats[id]);
+      }
     },
-    onError: showError,
+    onError(error, [id]) {
+      if (id === resumeId && isNotFound(error)) return setSessionId('');
+      showError(error);
+    },
   });
+
+  useMount(() => {
+    if (session_id) history.run(session_id);
+  });
+
+  // 只在当前标签页记住正在查看的任务，正文和运行状态始终由服务端恢复。
+  useEffect(() => {
+    if (chat) setResumeId(chat.run ? session_id : '');
+  }, [session_id, chat, chat?.run, setResumeId]);
 
   /**
    * 打开会话。正在生成的消息由当前连接维护。
@@ -47,6 +132,7 @@ export default function useChat() {
   function handleDeleted(id: string) {
     if (session_id === id) handleSelect('');
     delete chats[id];
+    updateModels({ [id]: undefined });
     recent.mutate((items) => items?.filter((item) => item.session_id !== id));
     // 最近聊天只显示前 20 条，删除后补齐下一条。
     recent.refresh();
@@ -57,18 +143,15 @@ export default function useChat() {
    */
   async function handleSubmit(value: string) {
     const prompt = value.trim();
-    if (!prompt || !chat || chat.run || history.loading) return;
+    if (!prompt || !chat || chat.run || history.loading || !model?.available) return;
 
-    const controller = new AbortController();
-    const { signal } = controller;
-    chat.run = controller;
+    chat.run = createRun();
+    const run = chat.run;
+    const { signal } = run.controller;
     chat.draft = '';
 
-    let submitted = false;
     const base = chat.messages;
     const user = { key: crypto.randomUUID(), role: 'user' as const, content: prompt };
-    const key = crypto.randomUUID();
-    chat.streaming_key = key;
     chat.messages = [...base, user];
 
     try {
@@ -78,32 +161,26 @@ export default function useChat() {
         signal.throwIfAborted();
         chats[id] = chat;
         chats[''] = { draft: '', messages: [] };
+        updateModels({ [id]: model.provider, '': undefined });
         setSessionId((selected) => selected || id);
+        if (run.stopping) return;
       }
 
-      const res = await submitPromptJob(id, prompt);
+      const res = await submitPromptJob(id, prompt, model.provider);
       if (!res.data?.job_id) throw new Error('提交失败');
-      submitted = true;
+      run.job_id = res.data.job_id;
+      // 提交在途时点击停止，等服务端返回任务 ID 后再发取消请求。
+      if (run.stopping) void requestStop(id, run);
       signal.throwIfAborted();
       if (!base.length) recent.refresh();
-
-      await watchReply(id, res.data.job_id, signal, (content) => {
-        chat.messages = content ? [...base, user, { key, role: 'assistant', content }] : [...base, user];
-      });
-
-      signal.throwIfAborted();
-      const messages = await readMessages(id);
-      if (!signal.aborted) chat.messages = messages;
+      void followReply(id, chat);
     } catch (error) {
-      if (!submitted) {
-        chat.messages = base;
-        chat.draft ||= prompt;
-      }
       if (!signal.aborted) showError(error);
     } finally {
-      if (chat.run === controller) {
+      if (!run.job_id) {
+        chat.messages = base;
+        chat.draft ||= prompt;
         chat.run = undefined;
-        chat.streaming_key = undefined;
       }
     }
   }
@@ -115,19 +192,23 @@ export default function useChat() {
     session_id,
     title: session_id ? title || '新会话' : '',
     recent,
+    model,
+    models,
+    selectModel,
     handleSelect,
     handleDeleted,
     isRunning: (id: string) => Boolean(chats[id]?.run),
     handleSubmit,
     prompt: chat?.draft ?? '',
     messages: chat?.messages ?? [],
-    streaming_key: chat?.streaming_key,
+    streaming_key: chat?.run?.key,
     loading: Boolean(chat?.run),
     loadingMessages: history.loading,
     historyFailed: history.params[0] === session_id && Boolean(history.error),
     setPrompt: (value: string) => {
       if (chat) chat.draft = value;
     },
-    handleCancel: () => chat?.run?.abort(),
+    stopping: Boolean(chat?.run?.stopping),
+    handleCancel,
   };
 }

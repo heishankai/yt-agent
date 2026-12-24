@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 
 const base = '**/yt-agent/api/sessions';
 const ok = (data: unknown) => ({ json: { success: true, data } });
@@ -54,6 +54,12 @@ async function startReply(page: Page) {
 }
 
 test('重试和空白片段保留思考提示，切换会话不串台，停止后移除', async ({ page }) => {
+  let stops = 0;
+  await page.route(base + '/typing/runs/42/cancel', (route) => {
+    expect(route.request().method()).toBe('POST');
+    stops++;
+    return route.fulfill(ok({ state: 'active' }));
+  });
   const { emit } = await startReply(page);
   const thinking = page.getByLabel('聊天记录').getByRole('status');
   await emit();
@@ -64,8 +70,30 @@ test('重试和空白片段保留思考提示，切换会话不串台，停止�
   await expect(thinking).toHaveCount(0);
   await page.getByText('打字测试', { exact: true }).click();
   await expect(thinking).toBeVisible();
+  expect(stops).toBe(0);
   await page.getByRole('button', { name: '停止回复' }).click();
+  await expect.poll(() => stops).toBe(1);
+  await expect(page.getByText('正在停止')).toBeVisible();
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state: 'cancelled' } } })),
+  );
   await expect(thinking).toHaveCount(0);
+  await expect(page.getByText('正在停止')).toHaveCount(0);
+  await expect(page.locator('.ant-message-error')).toHaveCount(0);
+});
+
+test('停止请求失败后仍接收回复，允许再次停止', async ({ page }) => {
+  const { emit, preview } = await startReply(page);
+  await page.route(base + '/typing/runs/42/cancel', (route) =>
+    route.fulfill({ status: 409, json: { success: false, message: '暂时无法停止' } }),
+  );
+  const stop = page.getByRole('button', { name: '停止回复' });
+  await stop.click();
+  await expect(page.locator('.ant-message-error')).toHaveText(['暂时无法停止']);
+  await expect(stop).toBeEnabled();
+  await emit('的');
+  await page.clock.runFor(80);
+  await expect(preview).toHaveText('好的');
 });
 
 test('增量回复完整显示组合表情，重置后不保留旧文字', async ({ page }) => {

@@ -31,14 +31,16 @@ async function* events(response) {
   assert.equal(buffer, '');
 }
 
-test('Pub/Sub 仅推送实时预览，跨会话拒绝，断线重连从数据库读取完整回复', { timeout: 35000 }, async () => {
+test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接收实时回复', { timeout: 35000 }, async (t) => {
   const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim();
   const redis = docker('run', '-d', '--rm', '-p', '127.0.0.1::6379', 'redis:8.8.1-alpine');
   const tenant = 'sse-test-' + randomUUID();
-  const gate = Promise.withResolvers();
+  let gate = Promise.withResolvers();
   let api, worker, db;
   const full = '收到，按周五到货安排。';
+  let requests = 0;
   const model = createServer(async (req, res) => {
+    requests++;
     req.resume();
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish_reason = null) =>
@@ -46,6 +48,7 @@ test('Pub/Sub 仅推送实时预览，跨会话拒绝，断线重连从数据库
     send({ role: 'assistant', content: '收到' });
     await gate.promise;
     send({ content: '，按周五到货安排。' }, 'stop');
+    res.write('data: {"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":12,"total_tokens":42}}\n\n');
     res.end('data: [DONE]\n\n');
   });
   try {
@@ -57,6 +60,7 @@ test('Pub/Sub 仅推送实时预览，跨会话拒绝，断线重连从数据库
       DEV_PRINCIPAL_ID: 'sse-owner',
       BASE_URL: 'http://127.0.0.1:' + model.address().port + '/v1',
       API_KEY: 'local-test',
+      OPENAI_API_KEY: '',
       MODAL: 'local-test',
     });
     const { NestFactory } = apiRequire('@nestjs/core');
@@ -111,8 +115,11 @@ test('Pub/Sub 仅推送实时预览，跨会话拒绝，断线重连从数据库
     assert.equal((await (await get(url)).json()).data.state, 'active');
     await first.return();
 
-    // 新连接错过首段，不能把后半句话当作独立预览。
+    // 刷新后从历史消息定位原任务，先恢复首段，再接收后续增量。
+    const pendingHistory = await (await get(base + '/' + chat.id + '/messages')).json();
+    assert.deepEqual(pendingHistory.data.at(-1).run, { job_id, provider: 'qwen', stopping: false });
     const second = events(await get(stream));
+    assert.deepEqual((await second.next()).value, { type: 'delta', delta: '收到' });
     assert.equal((await second.next()).value.state, 'active');
     gate.resolve();
     const [remaining, late] = await Promise.all([Array.fromAsync(mirror), Array.fromAsync(second)]);
@@ -124,15 +131,63 @@ test('Pub/Sub 仅推送实时预览，跨会话拒绝，断线重连从数据库
           .join(''),
       full,
     );
-    assert.deepEqual(late, [{ type: 'state', state: 'completed' }]);
-    assert.deepEqual(remaining.at(-1), late[0]);
-    assert.deepEqual(await Array.fromAsync(events(await get(stream))), late);
+    assert.deepEqual(late, remaining);
+    assert.deepEqual(late.at(-1), { type: 'state', state: 'completed' });
+    assert.deepEqual(await Array.fromAsync(events(await get(stream))), [late.at(-1)]);
     const rows = await db.query("SELECT content FROM agent.messages WHERE session_id=$1 AND role='assistant'", [
       chat.id,
     ]);
     assert.deepEqual(rows, [{ content: full }]);
     const history = await (await get(base + '/' + chat.id + '/messages')).json();
     assert.equal(history.data.at(-1).content, full);
+
+    await t.test('准备失败退回队列，写入回滚后仅重试保存，重复提交不重复记账', async (t) => {
+      const { SessionRunService } = workerRequire('./dist/session-run.service.js');
+      const service = worker.get(SessionRunService);
+      const fail = () => {
+        throw Object.assign(new Error('模拟临时断线'), { code: 'ECONNRESET' });
+      };
+      const prepare = t.mock.method(service, 'lockSession');
+      prepare.mock.mockImplementationOnce(fail);
+      const save = t.mock.method(service, 'saveMessages');
+      save.mock.mockImplementationOnce(fail);
+      const followup = await post(base + '/' + chat.id + '/runs', { prompt: '继续' });
+      const retryStream = await get(base + '/' + chat.id + '/runs/' + followup.job_id + '/stream');
+      const frames = await Array.fromAsync(events(retryStream));
+      assert.equal(frames.at(-1).state, 'completed');
+      assert.equal(prepare.mock.callCount(), 2);
+      assert.equal(save.mock.callCount(), 2);
+      assert.equal(requests, 2);
+      const usageUrl = base + '/' + chat.id + '/usage';
+      const { turns, total } = (await (await get(usageUrl)).json()).data;
+      assert.deepEqual(
+        turns.map((row) => row.total_tokens),
+        [42, 42],
+      );
+      assert.equal(total.total_tokens, 84);
+      const usage = (await (await get(base + '/usage')).json()).data;
+      assert.deepEqual(usage.total, total);
+      assert.deepEqual(usage.models, [{ ...total, provider: 'qwen', model_id: 'local-test' }]);
+      process.env.DEV_PRINCIPAL_ID = 'another-user';
+      assert.equal((await get(usageUrl)).status, 404);
+      assert.deepEqual((await (await get(base + '/usage')).json()).data.models, []);
+      process.env.DEV_PRINCIPAL_ID = 'sse-owner';
+      assert.equal((await fetch(base + '/' + chat.id, { method: 'DELETE' })).status, 204);
+      assert.deepEqual((await (await get(base + '/usage')).json()).data.models, []);
+    });
+
+    // 收到停止确认后，原有预览连接和新连接都应正常结束。
+    gate = Promise.withResolvers();
+    const runs = base + '/' + other.id + '/runs';
+    const pending = await post(runs, { prompt: '取消这次回复' });
+    const run = runs + '/' + pending.job_id;
+    const frames = [];
+    for await (const frame of events(await get(run + '/stream'))) {
+      frames.push(frame);
+      if (frame.state === 'active') await post(run + '/cancel');
+    }
+    assert.deepEqual(frames.at(-1), { type: 'state', state: 'cancelled' });
+    assert.deepEqual(await Array.fromAsync(events(await get(run + '/stream'))), [frames.at(-1)]);
     const cli = (...args) => docker('exec', redis, 'redis-cli', '--raw', ...args);
     assert.equal(cli('--scan', '--pattern', 'yt-agent:reply:*'), '');
     assert.equal(cli('PUBSUB', 'CHANNELS', 'yt-agent:reply:*'), '');

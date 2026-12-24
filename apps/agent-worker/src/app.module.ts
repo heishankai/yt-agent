@@ -3,14 +3,14 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { AGENT_RUN_QUEUE } from '@yt-agent/queue';
 import { ReplyPublisher } from './reply-stream';
-import { AgentRunProcessor } from './agent-run.processor';
+import { AgentRunProcessor, RunCancellationListener } from './agent-run.processor';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AgentMessage, postgresOptions } from '@yt-agent/database';
 
 import { SessionRunService } from './session-run.service';
 
 @Module({
-  providers: [AgentRunProcessor, ReplyPublisher, SessionRunService],
+  providers: [AgentRunProcessor, RunCancellationListener, ReplyPublisher, SessionRunService],
   imports: [
     BullModule.forRoot({
       connection: redisConfig(),

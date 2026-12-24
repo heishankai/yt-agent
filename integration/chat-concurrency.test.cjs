@@ -21,6 +21,7 @@ async function waitFor(check, description) {
 // 收到模型请求时记录上下文；由测试决定哪一轮可以回复。
 async function controlledModel() {
   const histories = new Map();
+  const disconnected = new Set();
   const gates = new Map();
   let draining = false;
   const server = createServer(async (req, res) => {
@@ -30,7 +31,16 @@ async function controlledModel() {
     const content = messages.filter((message) => message.role === 'user').at(-1).content;
     const prompt = typeof content === 'string' ? content : content.map((part) => part.text).join('');
     histories.set(prompt, messages);
+    res.on('close', () => {
+      if (!res.writableEnded) disconnected.add(prompt);
+    });
+    if (prompt === '中途停止') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const delta = { role: 'assistant', content: '第一段' };
+      res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n');
+    }
     if (!draining) await new Promise((resolve) => gates.set(prompt, resolve));
+    if (res.destroyed) return;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const delta = { role: 'assistant', content: '已答-' + prompt };
     res.end(
@@ -41,6 +51,7 @@ async function controlledModel() {
   return {
     url: 'http://127.0.0.1:' + server.address().port + '/v1',
     histories,
+    disconnected,
     release(prompt) {
       gates.get(prompt)();
     },
@@ -71,7 +82,7 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     process.env.REDIS_PORT = docker('port', redis, '6379/tcp').split(':').at(-1);
     process.env.DEV_TENANT_ID = tenant;
     model = await controlledModel();
-    Object.assign(process.env, { BASE_URL: model.url, API_KEY: 'test', MODAL: 'local-test' });
+    Object.assign(process.env, { BASE_URL: model.url, API_KEY: 'test', MODAL: 'local-test', OPENAI_API_KEY: '' });
 
     const { NestFactory } = apiRequire('@nestjs/core');
     const { FastifyAdapter } = apiRequire('@nestjs/platform-fastify');
@@ -88,11 +99,13 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     const { JobsService } = apiRequire('./dist/modules/jobs/jobs.service.js');
     t.mock.method(api.get(JobsService).logger, 'log', capture);
     const { AgentRunProcessor } = workerRequire('./dist/agent-run.processor.js');
+    const { SessionRunService } = workerRequire('./dist/session-run.service.js');
     async function startWorker() {
       const app = await NestFactory.createApplicationContext(workerRequire('./dist/app.module.js').AppModule, options);
       workers.push(app);
       const processor = app.get(AgentRunProcessor);
       t.mock.method(processor.logger, 'log', capture);
+      t.mock.method(app.get(SessionRunService).logger, 'log', capture);
       const worker = processor.worker;
       await worker.waitUntilReady();
       return worker;
@@ -111,6 +124,13 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     const status = async (owner, chat, job) =>
       (await request(owner, 'GET', '/' + chat + '/runs/' + job, undefined, 200)).state;
     const waitForModel = (prompt) => waitFor(() => model.histories.has(prompt), prompt + ' 应进入模型');
+    const cancel = (chat, job) => request('停止测试', 'POST', '/' + chat + '/runs/' + job + '/cancel', {}, 202);
+
+    const queuedChat = await createChat('停止测试');
+    const queuedJob = await send('停止测试', queuedChat, '排队时停止');
+    await request('其他用户', 'POST', '/' + queuedChat + '/runs/' + queuedJob + '/cancel', {}, 404);
+    assert.equal((await cancel(queuedChat, queuedJob)).state, 'cancelled');
+    assert.equal(await status('停止测试', queuedChat, queuedJob), 'cancelled');
 
     const first = await startWorker();
     await t.test(`${instances} 个 Worker 同时等待 ${total} 个模型请求，数据库连接均已归还`, async (t) => {
@@ -173,6 +193,40 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     first.concurrency = 4;
     const second = await startWorker();
     second.concurrency = 4;
+
+    await t.test('停止会断开模型请求、保留已生成的正文、释放执行权并允许继续提问', async () => {
+      assert.equal(model.histories.has('排队时停止'), false);
+      const owner = '停止测试';
+      const chat = await createChat(owner);
+      for (const prompt of ['首段前停止', '中途停止', '再次首段前停止']) {
+        const job = await send(owner, chat, prompt);
+        await waitForModel(prompt);
+        if (prompt === '中途停止') {
+          await waitFor(
+            () => events.some((e) => e.event === 'prompt.first_text_delta' && e.session_id === chat),
+            '收到首段',
+          );
+        }
+        await request(owner, 'POST', '/' + queuedChat + '/runs/' + job + '/cancel', {}, 404);
+        await cancel(chat, job);
+        await waitFor(() => model.disconnected.has(prompt), '模型连接被关闭');
+        await waitFor(async () => (await status(owner, chat, job)) === 'cancelled', '任务停止');
+        assert.equal((await cancel(chat, job)).state, 'cancelled');
+        const [row] = await db.query('SELECT run_lease_id FROM agent.sessions WHERE id = $1', [chat]);
+        assert.equal(row.run_lease_id, null);
+      }
+      const messages = await request(owner, 'GET', '/' + chat + '/messages', undefined, 200);
+      assert.deepEqual(
+        messages.map((m) => m.content),
+        ['首段前停止', '中途停止', '第一段', '再次首段前停止'],
+      );
+      const next = await send(owner, chat, '继续');
+      await waitForModel('继续');
+      assert.ok(JSON.stringify(model.histories.get('继续')).includes('第一段'));
+      model.release('继续');
+      await waitFor(async () => (await status(owner, chat, next)) === 'completed', '继续提问');
+      assert.equal((await cancel(chat, next)).state, 'completed');
+    });
 
     const chats = [];
     for (let i = 1; i <= 5; i++) {

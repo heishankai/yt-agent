@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { JobsService } = require('../dist/modules/jobs/jobs.service.js');
 const { randomUUID } = require('node:crypto');
-const { Queue, Worker } = require('bullmq');
+const { Queue, Worker, UnrecoverableError } = require('bullmq');
 
 test('并发重试只将原失败任务入队一次，其他会话无法重试', async (t) => {
   const name = 'retry-test-' + randomUUID();
@@ -21,13 +21,17 @@ test('并发重试只将原失败任务入队一次，其他会话无法重试',
   const data = { session_id: 'a', user_message_id: randomUUID(), reply_message_id: randomUUID(), prompt: '你好' };
   const { job_id } = await service.submitPrompt(data);
   const first = await worker.getNextJob('first', { block: false });
-  await first.moveToFailed(new Error('模型暂时不可用'), 'first', false);
+  assert.equal(first.opts.attempts, 4);
+  assert.deepEqual(first.opts.backoff, { type: 'exponential', delay: 2000 });
+  await first.moveToFailed(new UnrecoverableError('模型重试已耗尽'), 'first', false);
   await assert.rejects(service.retryRun(job_id, 'b'), { status: 404 });
   assert.equal(await first.getState(), 'failed');
   await Promise.all([service.retryRun(job_id, 'a'), service.retryRun(job_id, 'a')]);
   assert.equal(await queue.getWaitingCount(), 1);
   const retry = await worker.getNextJob('retry', { block: false });
   assert.equal(retry.id, job_id);
+  assert.equal(retry.attemptsMade, 0);
+  assert.equal(retry.attemptsStarted, 2);
   assert.deepEqual(retry.data, data);
   await retry.moveToCompleted('收到', 'retry', false);
   await service.retryRun(job_id, 'a');

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { apiPort, redisConfig, postgresConfig, modelConfig } = require('../dist');
+const { apiPort, redisConfig, postgresConfig, modelConfig, chatModels } = require('../dist');
 
 test('端口使用开发默认值并拒绝无效值，HTTP 允许动态分配', () => {
   assert.equal(apiPort({}), 3000);
@@ -19,13 +19,35 @@ test('PostgreSQL 独立校验必填项并保留密码原值', () => {
 
 test('模型配置独立校验地址、密钥和模型 ID', () => {
   const valid = { BASE_URL: 'http://127.0.0.1:8080/v1', API_KEY: 'test', MODAL: 'local' };
-  assert.deepEqual(modelConfig(valid), { baseUrl: valid.BASE_URL, modelId: 'local' });
+  assert.deepEqual(modelConfig(valid), { baseUrl: valid.BASE_URL, modelId: 'local', piProvider: 'dashscope' });
   for (const key of Object.keys(valid)) {
-    assert.throws(() => modelConfig({ ...valid, [key]: ' ' }), new RegExp(key));
+    assert.throws(() => modelConfig({ ...valid, [key]: ' ' }, 'qwen'), new RegExp(key));
   }
   for (const bad of ['relative/path', 'file:///tmp/local']) {
-    assert.throws(() => modelConfig({ ...valid, BASE_URL: bad }), /BASE_URL/);
+    assert.throws(() => modelConfig({ ...valid, BASE_URL: bad }, 'qwen'), /BASE_URL/);
   }
+});
+
+test('默认优先 OpenAI，未配置时使用千问，显式选择时保持原模型', () => {
+  const env = { OPENAI_API_KEY: 'test', BASE_URL: 'http://localhost/v1', API_KEY: 'test', MODAL: 'local-qwen' };
+  assert.equal(modelConfig(env).piProvider, 'openai');
+  assert.equal(modelConfig(env, 'qwen').piProvider, 'dashscope');
+  assert.equal(modelConfig({ ...env, OPENAI_API_KEY: '' }).piProvider, 'dashscope');
+  assert.throws(() => modelConfig({}), /请配置/);
+});
+
+test('模型单独配置，选项不返回地址或密钥，缺少 OpenAI 密钥不借用千问凭据', () => {
+  const env = { BASE_URL: 'http://localhost/v1', API_KEY: 'local-secret', MODAL: 'local-qwen' };
+  assert.deepEqual(chatModels(env), [
+    { provider: 'openai', name: 'OpenAI', model_id: '', available: false },
+    { provider: 'qwen', name: '千问', model_id: 'local-qwen', available: true },
+  ]);
+  assert.throws(() => modelConfig(env, 'openai'), /OPENAI_API_KEY/);
+  assert.deepEqual(modelConfig({ OPENAI_API_KEY: 'test' }, 'openai'), {
+    piProvider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    modelId: 'gpt-6.3-astra',
+  });
 });
 
 test('Worker 区分单实例容量和用户限额，拒绝无效并发配置', () => {

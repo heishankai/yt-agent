@@ -1,10 +1,23 @@
 import { ConflictException, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { AgentSession, AgentMessage } from '@yt-agent/database';
+import type { ModelUsage, TokenUsage, TurnUsage } from '@yt-agent/types';
 import { IsNull, Repository } from 'typeorm';
 import { JobsService } from '../jobs/jobs.service';
 
 type SessionOwner = Pick<AgentSession, 'tenant_id' | 'principal_id'>;
+
+function totalUsage(rows: TokenUsage[]): TokenUsage {
+  const total = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 0 };
+  for (const row of rows) {
+    total.input_tokens += row.input_tokens;
+    total.output_tokens += row.output_tokens;
+    total.cache_read_tokens += row.cache_read_tokens;
+    total.cache_write_tokens += row.cache_write_tokens;
+    total.total_tokens += row.total_tokens;
+  }
+  return total;
+}
 
 @Injectable()
 export class SessionsService {
@@ -24,6 +37,31 @@ export class SessionsService {
   async create({ tenant_id, principal_id }: SessionOwner): Promise<AgentSession> {
     const session = this.sessions.create({ tenant_id, principal_id });
     return this.sessions.save(session);
+  }
+
+  /** 仅聚合当前身份的用量，不读取聊天内容或 Pi 快照。 */
+  async modelUsage({ tenant_id, principal_id }: SessionOwner) {
+    const models = await this.sessions.query<ModelUsage[]>(
+      `SELECT provider, model_id, sum(input_tokens)::float8 AS input_tokens,
+              sum(output_tokens)::float8 AS output_tokens, sum(cache_read_tokens)::float8 AS cache_read_tokens,
+              sum(cache_write_tokens)::float8 AS cache_write_tokens, sum(total_tokens)::float8 AS total_tokens
+       FROM agent.token_usage WHERE tenant_id = $1 AND principal_id = $2
+       GROUP BY provider, model_id ORDER BY total_tokens DESC, provider, model_id`,
+      [tenant_id, principal_id],
+    );
+    return { total: totalUsage(models), models };
+  }
+
+  async sessionUsage(session_id: string, owner: SessionOwner) {
+    await this.getById(session_id, owner);
+    const turns = await this.sessions.query<TurnUsage[]>(
+      `SELECT reply_message_id, provider, model_id, input_tokens, output_tokens,
+              cache_read_tokens, cache_write_tokens, total_tokens, context_tokens, context_window, created_at
+       FROM agent.token_usage WHERE session_id = $1 AND tenant_id = $2 AND principal_id = $3
+       ORDER BY created_at, reply_message_id`,
+      [session_id, owner.tenant_id, owner.principal_id],
+    );
+    return { total: totalUsage(turns), turns };
   }
 
   /**
@@ -130,11 +168,21 @@ export class SessionsService {
   }
 
   async listMessages(session_id: string, owner: SessionOwner) {
-    await this.getById(session_id, owner);
-    return this.messages.find({
-      where: { session_id },
-      order: { created_at: 'ASC', id: 'ASC' },
-    });
+    const session = await this.getById(session_id, owner);
+    const load = () =>
+      this.messages.find({
+        where: { session_id: session.id },
+        order: { created_at: 'ASC', id: 'ASC' },
+      });
+    const messages = await load();
+    const last = messages.at(-1);
+    if (last?.role !== 'user' || last.pi_entry_id) return messages;
+
+    const run = await this.jobs.findRun(session.id, last.id);
+    // 查询队列时可能刚好完成，此时以最新落库结果为准。
+    if (run?.completed) return load();
+    if (run) Object.assign(last, { run });
+    return messages;
   }
 
   /**

@@ -101,6 +101,10 @@ async function run() {
     Object.assign(process.env, {
       REDIS_HOST: connection.host,
       REDIS_PORT: String(connection.port),
+      BASE_URL: 'http://127.0.0.1:1',
+      MODAL: 'local-test',
+      API_KEY: 'mock',
+      OPENAI_API_KEY: '',
     });
     const { NestFactory, APP_INTERCEPTOR } = apiRequire('@nestjs/core');
     const { FastifyAdapter } = apiRequire('@nestjs/platform-fastify');
@@ -146,7 +150,7 @@ async function run() {
     await api.listen(0, '127.0.0.1');
     const base = (await api.getUrl()) + '/yt-agent/api/sessions';
     const model = {
-      async run(session_id, _reply_id, prompt, _msg_id, onStart, write) {
+      async run({ session_id, prompt }, onStart, write) {
         if (prompt !== sessions.get(session_id)) throw new Error('crossed session');
         onStart();
         active.set(prompt, write);

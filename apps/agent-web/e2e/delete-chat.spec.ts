@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 
 const base = '**/yt-agent/api/sessions';
 const ok = (data: unknown) => ({ json: { success: true, data } });

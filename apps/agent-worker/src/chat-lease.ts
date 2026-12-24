@@ -6,9 +6,12 @@ const LEASE_SECONDS = 60;
 const RENEW_MS = (LEASE_SECONDS * 1000) / 3;
 
 /**
- * 会话被占用、用户名额不足或执行权已转移，交回队列稍后再试。
+ * 会话被占用或用户名额不足，交回队列稍后再试。
  */
 export class ChatCapacityBusy extends Error {}
+
+/** 模型已开始执行，失去执行权后不能再把整轮当作排队任务。 */
+export class ChatLeaseLost extends Error {}
 
 /**
  * 单轮执行权。相同任务每次执行都有新的租约，不能用固定的回复 ID 代替。
@@ -59,7 +62,7 @@ export class ChatLease {
        WHERE id = $1 AND run_lease_id = $2 AND run_expires_at > clock_timestamp()`,
       [this.session_id, this.lease_id, LEASE_SECONDS],
     );
-    if (!affected) throw new ChatCapacityBusy();
+    if (!affected) throw new ChatLeaseLost('会话执行权已失效');
   }
 
   /**
@@ -101,7 +104,7 @@ export class ChatLease {
          AND leaf_entry_id IS NOT DISTINCT FROM $3`,
       [this.session_id, this.lease_id, leaf_entry_id],
     );
-    if (!affected) throw new ChatCapacityBusy();
+    if (!affected) throw new ChatLeaseLost('会话执行权已失效');
   }
 
   /**

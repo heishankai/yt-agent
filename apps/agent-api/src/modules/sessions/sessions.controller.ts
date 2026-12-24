@@ -16,7 +16,8 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SessionsService } from './sessions.service';
-import { JobsService } from '../jobs/jobs.service';
+import { chatModels } from '@yt-agent/config';
+import { JobsService, selectProvider } from '../jobs/jobs.service';
 
 @Controller('sessions')
 export class SessionsController {
@@ -50,6 +51,22 @@ export class SessionsController {
   @Get('chats')
   listChats() {
     return this.sessionsService.listChats(this.getOwner());
+  }
+
+  @Get('models')
+  listModels() {
+    this.getOwner();
+    return chatModels();
+  }
+
+  @Get('usage')
+  modelUsage() {
+    return this.sessionsService.modelUsage(this.getOwner());
+  }
+
+  @Get(':session_id/usage')
+  sessionUsage(@Param('session_id', ParseUUIDPipe) session_id: string) {
+    return this.sessionsService.sessionUsage(session_id, this.getOwner());
   }
 
   /**
@@ -108,6 +125,7 @@ export class SessionsController {
   async submitRun(
     @Param('session_id', ParseUUIDPipe) session_id: string,
     @Body('prompt') prompt: unknown,
+    @Body('provider') provider: unknown,
     @Body('branch_id') previousTarget?: unknown,
   ) {
     const owner = this.getOwner();
@@ -117,11 +135,13 @@ export class SessionsController {
       throw new BadRequestException('prompt 不能为空');
     }
 
+    const selected = selectProvider(provider);
     const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt);
 
     return this.sessionsService.enqueueRun(message.session_id, owner, (id) =>
       this.jobsService.submitPrompt({
         session_id: id,
+        provider: selected,
         prompt: message.content,
         user_message_id: message.id,
         reply_message_id: randomUUID(),
@@ -157,6 +177,13 @@ export class SessionsController {
 
     // 项目的全局响应拦截器会直接放行 StreamableFile，保留原始 SSE 格式。
     return new StreamableFile(stream, { type: 'text/event-stream; charset=utf-8' });
+  }
+
+  @Post(':session_id/runs/:job_id/cancel')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async cancelRun(@Param('session_id', ParseUUIDPipe) session_id: string, @Param('job_id') job_id: string) {
+    const session = await this.sessionsService.getById(session_id, this.getOwner());
+    return this.jobsService.cancelRun(job_id, session.id);
   }
 
   @Post(':session_id/runs/:job_id/retry')

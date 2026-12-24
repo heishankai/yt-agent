@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { DataSource } = require('typeorm');
 const { AgentSession, postgresOptions } = require('@yt-agent/database');
-const { ChatLease, ChatCapacityBusy } = require('../dist/chat-lease.js');
+const { ChatLease, ChatCapacityBusy, ChatLeaseLost } = require('../dist/chat-lease.js');
 
 test('租约续期、用户限额、过期接管和旧任务隔离', async (t) => {
   const db = await new DataSource(postgresOptions()).initialize();
@@ -38,21 +38,21 @@ test('租约续期、用户限额、过期接管和旧任务隔离', async (t) =
 
   // 模拟进程崩溃，过期后不再占用名额。旧执行不能续期、写入或清除新租约。
   await tx.query("UPDATE agent.sessions SET run_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [a.id]);
-  await assert.rejects(old.renew(), ChatCapacityBusy);
-  await assert.rejects(old.finish(tx, null), ChatCapacityBusy);
+  await assert.rejects(old.renew(), ChatLeaseLost);
+  await assert.rejects(old.finish(tx, null), ChatLeaseLost);
   await acquire(other);
   await other.release();
   const next = new ChatLease(tx, a.id);
   await acquire(next);
   const replacement = await current();
   assert.notEqual(replacement.run_lease_id, original.run_lease_id);
-  await assert.rejects(old.renew(), ChatCapacityBusy);
-  await assert.rejects(old.finish(tx, null), ChatCapacityBusy);
+  await assert.rejects(old.renew(), ChatLeaseLost);
+  await assert.rejects(old.finish(tx, null), ChatLeaseLost);
   await old.release();
   assert.deepEqual(await current(), replacement);
 
   // 即使租约有效也必须从同一个历史位置提交。
-  await assert.rejects(next.finish(tx, 'different-leaf'), ChatCapacityBusy);
+  await assert.rejects(next.finish(tx, 'different-leaf'), ChatLeaseLost);
   await next.finish(tx, null);
   assert.deepEqual(await current(), { run_lease_id: null, run_expires_at: null });
 });

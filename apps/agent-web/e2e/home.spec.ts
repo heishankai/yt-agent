@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './fixtures';
 
 const base = '**/yt-agent/api/sessions';
 const path = base + '/s1';
@@ -26,6 +26,62 @@ test.beforeEach(async ({ page }) => {
   await page.route(path + '/messages', (route) => route.fulfill(ok([])));
   await page.route(path + '/runs', (route) => route.fulfill(ok({ job_id: '42' })));
   await page.route(job + '/stream', (route) => route.fulfill(completed));
+});
+
+test('输入框切换模型，只影响当前聊天，刷新后沿用选择', async ({ page }) => {
+  const prompts: unknown[] = [];
+  await page.route(path + '/runs', (route) => {
+    prompts.push(route.request().postDataJSON());
+    return route.fulfill(ok({ job_id: '42' }));
+  });
+  await openChat(page);
+  const qwen = page.getByRole('button', { name: /千问/ });
+  const openai = page.getByRole('button', { name: /OpenAI/ });
+  await openai.click();
+  await page.getByRole('menuitem', { name: /千问/ }).click();
+  await expect(qwen).toBeVisible();
+  await page.getByRole('textbox').fill(user.content);
+  await page.getByRole('textbox').press('Enter');
+  await expect.poll(() => prompts).toEqual([{ prompt: user.content, provider: 'qwen' }]);
+  await expect(qwen).toBeEnabled();
+  await page.getByText('新建聊天', { exact: true }).click();
+  await expect(openai).toBeVisible();
+  await page.reload();
+  await page.getByLabel('最近聊天').getByText(chat.title).click();
+  await qwen.click();
+  await page.getByRole('menuitem', { name: /OpenAI/ }).click();
+  await expect(openai).toBeVisible();
+});
+
+test('首条消息沿用草稿选中的模型，下一次新聊天恢复默认模型', async ({ page }) => {
+  await page.route(base, (route) => route.fulfill(ok({ id: chat.session_id })));
+  await page.goto('/');
+  const openai = page.getByRole('button', { name: /OpenAI/ });
+  await openai.click();
+  await page.getByRole('menuitem', { name: /千问/ }).click();
+  const submitted = page.waitForRequest(path + '/runs');
+  await page.getByRole('textbox').fill(user.content);
+  await page.getByRole('textbox').press('Enter');
+  expect((await submitted).postDataJSON().provider).toBe('qwen');
+  await expect(page.getByRole('button', { name: /千问/ })).toBeEnabled();
+  await page.getByText('新建聊天', { exact: true }).click();
+  await expect(openai).toBeVisible();
+});
+
+test('缺少密钥的模型显示未配置，不能切换', async ({ page }) => {
+  await page.route(base + '/models', (route) =>
+    route.fulfill(
+      ok([
+        { provider: 'openai', name: 'OpenAI', model_id: '', available: false },
+        { provider: 'qwen', name: '千问', model_id: 'qwen-plus', available: true },
+      ]),
+    ),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: /千问/ }).click();
+  const item = page.getByRole('menuitem', { name: /OpenAI/ });
+  await expect(item).toContainText('未配置');
+  await expect(item).toBeDisabled();
 });
 
 test('首页可折叠侧栏，选择快捷操作只填写草稿', async ({ page }) => {
@@ -91,7 +147,7 @@ test('首条提问创建聊天，完成后展示 Markdown，刷新后可从侧�
   await page.getByText(chat.title).click();
   await expect(answer).toHaveText('周五');
   await expect(page.getByText(user.content)).toHaveCount(1);
-  expect(calls).toEqual(['create', { prompt: user.content }]);
+  expect(calls).toEqual(['create', { prompt: user.content, provider: 'openai' }]);
 });
 
 test('顶栏随会话切换，收起侧栏保留标题，新聊天隐藏标题', async ({ page }) => {
@@ -136,7 +192,12 @@ test('输入法确认和换行不提交，提交失败后保留草稿供再次�
   await expect(input).toHaveValue('你好\n123');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await expect(input).toHaveValue('');
-  await expect.poll(() => bodies).toEqual([{ prompt: '你好\n123' }, { prompt: '你好\n123' }]);
+  await expect
+    .poll(() => bodies)
+    .toEqual([
+      { prompt: '你好\n123', provider: 'openai' },
+      { prompt: '你好\n123', provider: 'openai' },
+    ]);
 });
 
 test('切换已有聊天和新聊天时分别保留输入草稿', async ({ page }) => {
@@ -198,6 +259,100 @@ test('网关未返回文案时按状态码提示，断网时提示检查网络',
   await input.press('Enter');
   await expect(page.getByText('网络连接失败，请稍后重试')).toBeVisible();
   await expect(input).toHaveValue(user.content);
+});
+
+test('创建新聊天时停止，保留草稿且不提交模型任务', async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  let submissions = 0;
+  await page.route(base, async (route) => {
+    await pending.promise;
+    await route.fulfill(ok({ id: chat.session_id }));
+  });
+  await page.route(path + '/runs', (route) => {
+    submissions++;
+    return route.fulfill(failed);
+  });
+  await page.goto('/');
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  await page.getByRole('button', { name: '停止回复' }).click();
+  pending.resolve();
+  await expect(input).toHaveValue(user.content);
+  await expect(page.getByText('正在停止')).toHaveCount(0);
+  expect(submissions).toBe(0);
+});
+
+test('提交期间点击停止，收到任务编号后取消原任务，轮询确认后恢复部分回复', async ({ page }) => {
+  const pending = Promise.withResolvers<void>();
+  let stops = 0;
+  await openChat(page);
+  await page.route(path + '/runs', async (route) => {
+    await pending.promise;
+    await route.fulfill(ok({ job_id: '42' }));
+  });
+  await page.route(job + '/cancel', (route) => {
+    stops++;
+    return route.fulfill(ok({ state: 'active' }));
+  });
+  await page.route(job + '/stream', (route) => route.abort());
+  await page.route(job, (route) => route.fulfill(ok({ state: stops ? 'cancelled' : 'active' })));
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, { ...reply, content: '预计周五' }])));
+  await page.getByRole('textbox').fill(user.content);
+  await page.getByRole('textbox').press('Enter');
+  await page.getByRole('button', { name: '停止回复' }).click();
+  await expect(page.getByText('正在停止')).toBeVisible();
+  pending.resolve();
+  await expect(page.getByLabel('聊天记录').locator('.x-markdown')).toHaveText('预计周五');
+  expect(stops).toBe(1);
+  await expect(page.locator('.ant-message-error')).toHaveCount(0);
+});
+
+test('刷新后接回同一轮生成，保留已生成正文并能停止，不重复提交', async ({ page }) => {
+  let submissions = 0;
+  let stopped = false;
+  await openChat(page);
+  await page.route(path + '/runs', (route) => {
+    submissions++;
+    return route.fulfill(ok({ job_id: '42' }));
+  });
+  const pending = { ...user, run: { job_id: '42', provider: 'qwen', stopping: false } };
+  const partial = { ...reply, content: '预计周五' };
+  await page.route(path + '/messages', (route) => route.fulfill(ok(stopped ? [user, partial] : [pending])));
+  await page.route(job + '/stream', (route) => route.fulfill(stream('event: delta\ndata: {"delta":"预计周五"}\n\n')));
+  await page.route(job, (route) => route.fulfill(ok({ state: stopped ? 'cancelled' : 'active' })));
+  await page.route(job + '/cancel', (route) => {
+    stopped = true;
+    return route.fulfill(ok({ state: 'active' }));
+  });
+  const history = page.getByLabel('聊天记录');
+  const input = page.getByRole('textbox');
+  await input.fill(user.content);
+  await input.press('Enter');
+  await expect(history.locator('.x-markdown')).toHaveText(partial.content);
+  await page.reload();
+  await expect(history.locator('.x-markdown')).toHaveText(partial.content);
+  await expect(history.getByText(user.content)).toHaveCount(1);
+  await page.getByRole('button', { name: '停止回复' }).click();
+  await expect(page.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  await expect(history.locator('.x-markdown')).toHaveText(partial.content);
+  expect(submissions).toBe(1);
+  expect(stopped).toBe(true);
+  await page.reload();
+  await expect(page.getByText('YT Agent，我帮你')).toBeVisible();
+});
+
+test('从侧栏恢复排队任务，刷新时已经完成则直接显示最终回复', async ({ page }) => {
+  const pending = { ...user, run: { job_id: '42', provider: 'qwen', stopping: false } };
+  await page.route(path + '/messages', (route) => route.fulfill(ok([user, reply])));
+  await page.route(path + '/messages', (route) => route.fulfill(ok([pending])), { times: 1 });
+  await page.route(job + '/stream', (route) => route.abort());
+  await page.route(job, (route) => route.fulfill(ok({ state: 'waiting' })));
+  await openChat(page);
+  await expect(page.getByLabel('聊天记录').getByRole('status')).toHaveText('正在思考…');
+  await page.reload();
+  await expect(page.getByLabel('聊天记录').locator('strong')).toHaveText('周五');
+  await expect(page.getByRole('button', { name: '停止回复' })).toHaveCount(0);
 });
 
 test('任务已清理时静默读取历史，不提示 404', async ({ page }) => {

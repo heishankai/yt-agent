@@ -57,6 +57,19 @@ test('查询不存在的任务时返回业务 404', async () => {
 });
 
 test('新建聊天后沿当前会话提问，独立读取历史并校验归属', async (t) => {
+  const previous = process.env;
+  process.env = {
+    ...previous,
+    BASE_URL: 'http://localhost/v1',
+    API_KEY: 'test',
+    MODAL: 'local',
+    OPENAI_API_KEY: '',
+    OPENAI_BASE_URL: 'http://localhost/v1',
+  };
+  delete process.env.OPENAI_MODAL;
+  t.after(() => {
+    process.env = previous;
+  });
   const { randomUUID } = require('node:crypto');
   const { DataSource } = require('typeorm');
   const { AgentSession, AgentMessage } = require('@yt-agent/database');
@@ -81,9 +94,23 @@ test('新建聊天后沿当前会话提问，独立读取历史并校验归属',
     payload: { prompt: '旧页面', branch_id: other_id },
   });
   assert.equal(stale.statusCode, 400);
+  for (const provider of ['unknown', 'openai', null]) {
+    const denied = await app.inject({
+      method: 'POST',
+      url: base + '/' + session_id + '/runs',
+      payload: { prompt: '无效请求', provider },
+    });
+    assert.equal(denied.statusCode, 400);
+  }
   assert.equal(submit.mock.callCount(), 0);
-  for (const prompt of ['周五那天到货', '到哪了？']) {
-    const run = await app.inject({ method: 'POST', url: base + '/' + session_id + '/runs', payload: { prompt } });
+  process.env.OPENAI_API_KEY = 'openai-test';
+  const models = await app.inject({ method: 'GET', url: base + '/models' });
+  assert.deepEqual(models.json().data, [
+    { provider: 'openai', name: 'OpenAI', model_id: 'gpt-6.3-astra', available: true },
+    { provider: 'qwen', name: '千问', model_id: 'local', available: true },
+  ]);
+  for (const payload of [{ prompt: '周五那天到货' }, { prompt: '到哪了？', provider: 'qwen' }]) {
+    const run = await app.inject({ method: 'POST', url: base + '/' + session_id + '/runs', payload });
     assert.equal(run.statusCode, 202, run.body);
   }
   const history = await app.inject({ method: 'GET', url: base + '/' + session_id + '/messages' });
@@ -97,6 +124,7 @@ test('新建聊天后沿当前会话提问，独立读取历史并校验归属',
     assert.match(job.reply_message_id, /^[0-9a-f-]{36}$/);
     assert.deepEqual(job, {
       session_id,
+      provider: i === 0 ? 'openai' : 'qwen',
       user_message_id: msg.id,
       prompt: msg.content,
       reply_message_id: job.reply_message_id,

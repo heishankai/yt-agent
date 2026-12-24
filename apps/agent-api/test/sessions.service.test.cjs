@@ -21,7 +21,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   await runner.startTransaction();
   const sessions = runner.manager.getRepository(AgentSession);
   const messages = runner.manager.getRepository(AgentMessage);
-  const service = new SessionsService(sessions, messages);
+  const service = new SessionsService(sessions, messages, { findRun: async () => undefined });
 
   const owner = { tenant_id: 'test-tenant', principal_id: 'test-user' };
   const created = await service.create(owner);
@@ -63,7 +63,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
 
 test('排队、延迟、执行和重试中的聊天不可删除，失败后可删除', async (t) => {
   const { randomUUID } = require('node:crypto');
-  const { Queue, Worker } = require('bullmq');
+  const { Queue, Worker, UnrecoverableError } = require('bullmq');
   const { JobsService } = require('../dist/modules/jobs/jobs.service.js');
   const connection = { host: process.env.REDIS_HOST ?? '127.0.0.1', port: Number(process.env.REDIS_PORT ?? 6379) };
   const name = 'delete-test-' + randomUUID();
@@ -87,18 +87,23 @@ test('排队、延迟、执行和重试中的聊天不可删除，失败后可�
   const { job_id } = await sessions.enqueueRun(id, owner, (session_id) =>
     jobs.submitPrompt({ session_id, user_message_id: user.id, reply_message_id: randomUUID(), prompt: user.content }),
   );
+  const currentRun = async () => (await sessions.listMessages(id, owner)).at(-1).run;
+  assert.deepEqual(await currentRun(), { job_id, provider: 'qwen', stopping: false });
   await busy();
   const active = await worker.getNextJob('first', { block: false });
+  assert.deepEqual(await currentRun(), { job_id, provider: 'qwen', stopping: false });
   await busy();
   await active.moveToDelayed(Date.now() + 60000, 'first');
+  assert.deepEqual(await currentRun(), { job_id, provider: 'qwen', stopping: false });
   await busy();
   await active.promote();
   const retry = await worker.getNextJob('retry', { block: false });
-  await retry.moveToFailed(new Error('测试失败'), 'retry', false);
+  await retry.moveToFailed(new UnrecoverableError('测试失败'), 'retry', false);
   await sessions.enqueueRun(id, owner, (session_id) => jobs.retryRun(job_id, session_id));
   await busy();
   const last = await worker.getNextJob('last', { block: false });
-  await last.moveToFailed(new Error('测试失败'), 'last', false);
+  await last.moveToFailed(new UnrecoverableError('测试失败'), 'last', false);
+  assert.equal(await currentRun(), undefined);
   assert.equal((await sessions.listMessages(id, owner)).length, 1);
   await sessions.remove(id, owner);
   await assert.rejects(

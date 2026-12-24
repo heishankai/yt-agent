@@ -1,6 +1,6 @@
 import { request } from '@umijs/max';
 import { API_PREFIX } from '@yt-agent/constants';
-import type { ApiResponse } from '@yt-agent/types';
+import type { ApiResponse, ModelProvider } from '@yt-agent/types';
 
 interface JobStatus {
   job_id: string;
@@ -34,13 +34,19 @@ export function getJobStatus(session_id: string, job_id: string) {
  * 向指定会话提交问题，返回模型任务 ID。
  * @param session_id 会话 ID
  * @param prompt 用户输入的问题
+ * @param provider 本轮选定的模型服务
  * @returns 包含任务 ID 的接口响应
  */
-export function submitPromptJob(session_id: string, prompt: string) {
+export function submitPromptJob(session_id: string, prompt: string, provider: ModelProvider) {
   return request<ApiResponse<{ job_id: string }>>(runUrl(session_id), {
     method: 'POST',
-    data: { prompt },
+    data: { prompt, provider },
   });
+}
+
+/** 仅在用户主动停止时取消后台任务，最终状态仍由原来的事件流或轮询确认。 */
+export function cancelPromptJob(session_id: string, job_id: string) {
+  return request(`${runUrl(session_id, job_id)}/cancel`, { method: 'POST' });
 }
 
 /**

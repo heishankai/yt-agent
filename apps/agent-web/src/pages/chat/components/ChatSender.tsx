@@ -1,4 +1,4 @@
-import { Button, Flex } from 'antd';
+import { Button, Dropdown, Flex } from 'antd';
 import { DownOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Sender } from '@ant-design/x';
 import { SenderFrame } from '../styled';
@@ -22,6 +22,15 @@ const senderColors = [
  * @returns 聊天输入框。
  */
 export default function ChatSender({ chat }: ChatSenderProps) {
+  const { model, models } = chat;
+  const items = models.map(({ provider, name, model_id, available }) => ({
+    key: provider,
+    label: name,
+    extra: available ? model_id : '未配置',
+    disabled: !available,
+    onClick: () => chat.selectModel(provider),
+  }));
+
   return (
     <SenderFrame count={2} size={240} color={senderColors}>
       <Sender
@@ -54,17 +63,28 @@ export default function ChatSender({ chat }: ChatSenderProps) {
             {/* 附件入口 */}
             <Button type="text" aria-label="添加附件" icon={<PlusOutlined />} disabled />
 
-            {/* 模式选择及发送 */}
+            {/* 模型选择及发送 */}
             <Flex align="center" gap={8}>
-              <Button type="text" icon={<ThunderboltOutlined />} disabled>
-                快速
-                <DownOutlined style={{ fontSize: 10 }} />
-              </Button>
+              <Dropdown
+                trigger={['click']}
+                placement="topRight"
+                disabled={chat.loading || chat.loadingMessages || !models.length}
+                menu={{ items, selectedKeys: model ? [model.provider] : [] }}
+              >
+                <Button type="text" icon={<ThunderboltOutlined />} title={model?.model_id}>
+                  {model?.name ?? '选择模型'}
+                  <DownOutlined style={{ fontSize: 10 }} />
+                </Button>
+              </Dropdown>
 
-              {chat?.loading ? (
+              {chat.stopping ? (
+                <Button type="text" loading>
+                  正在停止
+                </Button>
+              ) : chat.loading ? (
                 <LoadingButton aria-label="停止回复" title="停止回复" />
               ) : (
-                <SendButton aria-label="发送" disabled={!chat?.prompt?.trim()} />
+                <SendButton aria-label="发送" disabled={!chat.prompt.trim() || !model?.available} />
               )}
             </Flex>
           </Flex>

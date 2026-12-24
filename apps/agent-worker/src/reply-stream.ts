@@ -1,11 +1,12 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { redisConfig } from '@yt-agent/config';
-import { replyChannel, type ReplyDelta } from '@yt-agent/queue';
+import { replyChannel, replyPreviewKey, type ReplyDelta } from '@yt-agent/queue';
 import { Redis } from 'ioredis';
 
 const BATCH_MS = 50;
 const BATCH_CHARS = 2048;
 const MAX_BUFFER_CHARS = 65_536;
+const PREVIEW_TTL_SECONDS = 600;
 
 @Injectable()
 export class ReplyPublisher implements OnModuleDestroy {
@@ -27,7 +28,19 @@ export class ReplyPublisher implements OnModuleDestroy {
    */
   open(reply_message_id: string, attempt: number) {
     const channel = replyChannel(reply_message_id);
-    return createReplyStream(attempt, (packet) => this.redis.publish(channel, JSON.stringify(packet)));
+    const key = replyPreviewKey(reply_message_id, attempt);
+    const stream = createReplyStream(attempt, async (packet) => {
+      const raw = JSON.stringify(packet);
+      // 缓存和发布同时生效。进程意外退出时由 TTL 回收。
+      await this.redis.multi().rpush(key, raw).expire(key, PREVIEW_TTL_SECONDS).publish(channel, raw).exec();
+    });
+    return {
+      write: stream.write,
+      close: async () => {
+        await stream.flush();
+        await this.redis.del(key).catch(() => this.logger.warn('预览清理失败，等待自动过期'));
+      },
+    };
   }
 
   /**
@@ -41,10 +54,10 @@ export class ReplyPublisher implements OnModuleDestroy {
 /**
  * 首段立即发送，后续按时间或长度合并。发送慢时只保留一份有限大小的待发正文。
  * @param attempt BullMQ 当前执行次数。
- * @param publish 发送一份增量并返回订阅连接数。
+ * @param publish 保存并广播一份增量。
  * @returns write 接收 Pi 正文，flush 等待本轮最后一批发完。
  */
-export function createReplyStream(attempt: number, publish: (packet: ReplyDelta) => Promise<number>) {
+export function createReplyStream(attempt: number, publish: (packet: ReplyDelta) => Promise<void>) {
   let seq = 0;
   let buffer = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
