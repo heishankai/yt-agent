@@ -69,10 +69,16 @@ export class ObjectStorage {
     return Number((res.headers as Record<string, string>)['content-length']);
   }
 
-  async put(key: string, content: Buffer, mime: string) {
+  async put(key: string, content: Buffer, mime: string, downloadName?: string) {
+    const encoded =
+      downloadName && encodeURIComponent(downloadName).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16));
     await this.oss.put(this.checked(key), content, {
       mime,
-      headers: { 'x-oss-object-acl': 'private', 'x-oss-forbid-overwrite': 'true' },
+      headers: {
+        'x-oss-object-acl': 'private',
+        'x-oss-forbid-overwrite': 'true',
+        ...(encoded && { 'Content-Disposition': `attachment; filename="download"; filename*=UTF-8''${encoded}` }),
+      },
     });
   }
 

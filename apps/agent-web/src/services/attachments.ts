@@ -51,10 +51,10 @@ export async function uploadAttachments(session_id: string, files: UploadFile[],
 
 export function attachmentCards(files: MessageAttachment[] | UploadFile[], session_id?: string, message_id?: string) {
   return files.map((file, index) => {
-    const src =
-      'mime_type' in file
-        ? `${API_PREFIX}/sessions/${session_id}/messages/${message_id}/attachments/${index}`
-        : file.originFileObj;
-    return { key: index, name: file.name, src: mimeType(file.name)?.startsWith('image/') ? src : undefined };
+    const card = { key: index, name: file.name, byte: file.size };
+    if ('mime_type' in file) {
+      return { ...card, src: `${API_PREFIX}/sessions/${session_id}/messages/${message_id}/attachments/${index}` };
+    }
+    return { ...card, src: mimeType(file.name)?.startsWith('image/') ? file.originFileObj : undefined };
   });
 }

@@ -12,9 +12,8 @@ import {
 import { CommandExitError, FileNotFoundError, TimeoutError, type Sandbox } from 'e2b';
 import { homedir } from 'node:os';
 import type { TSchema } from 'typebox';
-import type { TurnSandbox } from './fc.js';
-
-const cwd = '/home/user';
+import { publishTool } from './publish.js';
+import { sandboxCwd as cwd, type TurnSandbox } from './fc.js';
 
 /** 工具只读写沙箱里的小型文本文件。大文件交给沙箱内的程序处理。 */
 function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
@@ -128,6 +127,7 @@ export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
   }
 
   return [
+    ...(turn.publish ? [publishTool(turn, turn.publish)] : []),
     remote(
       '执行代码',
       createBashToolDefinition(cwd, { exposeSessionEnvironment: false }),

@@ -7,7 +7,7 @@ const { AgentSession, AgentMessage, postgresOptions } = require('@yt-agent/datab
 const { SessionRunService } = require('../dist/session-run.service.js');
 const { AgentRunProcessor } = require('../dist/agent-run.processor.js');
 
-async function setup(t, replyForRequest = () => '相同回复') {
+async function setup(t, replyForRequest = () => '相同回复', sandbox) {
   const modelRequests = [];
   const server = createServer(async (req, res) => {
     const body = [];
@@ -15,8 +15,17 @@ async function setup(t, replyForRequest = () => '相同回复') {
     modelRequests.push(JSON.parse(Buffer.concat(body).toString()).messages);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const reply = replyForRequest(modelRequests.length - 1);
-    const { content, usage } = typeof reply === 'string' ? { content: reply } : reply;
-    const chunk = { usage, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: 'stop' }] };
+    const { content, usage, tool_calls } = typeof reply === 'string' ? { content: reply } : reply;
+    const chunk = {
+      usage,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant', content, tool_calls },
+          finish_reason: tool_calls ? 'tool_calls' : 'stop',
+        },
+      ],
+    };
     res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -40,7 +49,7 @@ async function setup(t, replyForRequest = () => '相同回复') {
   const sessions = runner.manager.getRepository(AgentSession);
   const messages = runner.manager.getRepository(AgentMessage);
   const storage = {};
-  const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage, { forUser: () => undefined }));
+  const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage, { forUser: () => sandbox }));
   return { runner, sessions, messages, processor, modelRequests, storage };
 }
 
@@ -459,4 +468,78 @@ test('删除聊天、过期草稿都进入清理队列，失败可重试，延�
   await runner.query("UPDATE agent.oss_deletions SET retry_at=now() WHERE object_key='test/deleted'");
   await cleanup.process();
   assert.equal(removed.at(-1), 'test/deleted');
+});
+
+test('Pi 交付的文件随回复提交，失败对象等待过期，重复任务不重传，删除会话清理全部对象', async (t) => {
+  const { createRequire } = require('node:module');
+  const { Sandbox } = createRequire(require.resolve('../../../packages/pi-adapter/package.json'))('e2b');
+  const { sandboxConfig } = require('@yt-agent/config');
+  const data = Buffer.from('private-file-content');
+  t.mock.method(Sandbox, 'create', async () => ({
+    files: {
+      getInfo: async () => ({ type: 'file', size: data.length }),
+      read: async () => new Blob([data]).stream(),
+    },
+    kill: async () => true,
+  }));
+  const names = ['省份.csv', '失败.xlsx', '运费.pdf'];
+  const tool_calls = names.map((name, index) => ({
+    index,
+    id: 'file' + index,
+    type: 'function',
+    function: { name: 'publish_file', arguments: JSON.stringify({ name }) },
+  }));
+  const { runner, sessions, messages, processor, modelRequests, storage } = await setup(
+    t,
+    (i) => (i === 0 ? { tool_calls } : '处理完成'),
+    { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' }), acquire: async () => async () => {} },
+  );
+  storage.key = (tenant, session, id) => [tenant, session, id].join('/');
+  storage.put = t.mock.fn(async (_key, _data, _mime, name) => {
+    if (name === names[1]) throw new Error('private-oss-error');
+  });
+  const { id: session_id } = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
+  const prompt = '生成报表';
+  const user = await messages.save({ session_id, role: 'user', content: prompt });
+  const reply_message_id = randomUUID();
+  const job = {
+    name: 'prompt',
+    data: { session_id, user_message_id: user.id, reply_message_id, prompt, provider: 'qwen' },
+  };
+  await processor.process(job);
+  await processor.process(job);
+  assert.equal(modelRequests.length, 2);
+  assert.equal(storage.put.mock.callCount(), 3);
+  const rows = await runner.query(
+    `SELECT name,position,message_id,expires_at IS NOT NULL AS pending,data
+    FROM agent.message_attachments WHERE session_id=$1 ORDER BY position`,
+    [session_id],
+  );
+  assert.deepEqual(
+    rows,
+    [names[0], names[2], names[1]].map((name, i) => ({
+      name,
+      position: i === 2 ? null : i,
+      message_id: i === 2 ? null : reply_message_id,
+      pending: i === 2,
+      data: null,
+    })),
+  );
+  const entries = await runner.query('SELECT payload FROM agent.session_entries WHERE session_id=$1', [session_id]);
+  const snapshot = JSON.stringify([entries, modelRequests]);
+  for (const value of [
+    'private-oss-error',
+    data.toString(),
+    data.toString('base64'),
+    storage.put.mock.calls[0].arguments[0],
+  ]) {
+    assert.ok(!snapshot.includes(value));
+  }
+  await messages.delete({ session_id });
+  await runner.query('DELETE FROM agent.session_entries WHERE session_id=$1', [session_id]);
+  await sessions.delete(session_id);
+  const cleanup = await runner.query('SELECT object_key FROM agent.oss_deletions WHERE object_key LIKE $1', [
+    'test/' + session_id + '/%',
+  ]);
+  assert.equal(cleanup.length, 3);
 });

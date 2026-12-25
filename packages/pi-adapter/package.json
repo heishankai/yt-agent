@@ -17,6 +17,7 @@
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@yt-agent/config": "workspace:*",
+    "@yt-agent/constants": "workspace:*",
     "@yt-agent/types": "workspace:*",
     "e2b": "2.31.0",
     "typebox": "1.3.27"

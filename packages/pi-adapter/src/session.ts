@@ -13,7 +13,7 @@ import {
   type SessionHeader,
   type AgentSession,
 } from '@earendil-works/pi-coding-agent';
-import { sandboxPrompt, systemPrompt } from './prompts/index.js';
+import { systemPrompt } from './prompts/index.js';
 import { TurnSandbox, type SandboxOptions } from './sandbox/fc.js';
 import { sessionTools } from './tools/index.js';
 
@@ -90,7 +90,7 @@ export async function createPiSession(
     cwd,
     agentDir,
     settingsManager,
-    systemPromptOverride: () => (sandbox ? sandboxPrompt : systemPrompt),
+    systemPromptOverride: () => systemPrompt(sandbox),
   });
   await resourceLoader.reload();
 

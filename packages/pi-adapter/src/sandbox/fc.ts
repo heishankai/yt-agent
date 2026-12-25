@@ -1,10 +1,14 @@
 import type { sandboxConfig } from '@yt-agent/config';
 import { Sandbox } from 'e2b';
 
+export const sandboxCwd = '/home/user';
+export type PublishFile = (name: string, content: Buffer) => Promise<void>;
+
 const lifetime = 300_000;
 const requestTimeoutMs = 15_000;
 
 export interface SandboxOptions {
+  publish?: PublishFile;
   config: NonNullable<ReturnType<typeof sandboxConfig>>;
   acquire: (ttl_ms: number) => Promise<(() => Promise<void>) | undefined>;
 }
@@ -16,6 +20,10 @@ export class TurnSandbox {
   private release?: () => Promise<void>;
 
   constructor(private readonly options: SandboxOptions) {}
+
+  get publish() {
+    return this.options.publish;
+  }
 
   async get(signal?: AbortSignal) {
     signal?.throwIfAborted();

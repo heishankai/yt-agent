@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { SandboxCapacity } from './sandbox-capacity';
 import { ObjectStorage } from '@yt-agent/storage';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { workerConfig, type ModelProvider } from '@yt-agent/config';
-import { AgentMessage } from '@yt-agent/database';
+import { AgentMessage, bindAttachments, stageAttachments } from '@yt-agent/database';
 import type { ToolProgress } from '@yt-agent/queue';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
   'resolution-mode': 'import',
@@ -91,8 +92,8 @@ export class SessionRunService {
     if (typeof prepared === 'string') return prepared;
 
     try {
-      // 执行权已提交，读取历史后立即归还连接。模型等待期间仅在续期时访问数据库。
-      const { result, savedCount } = await lease.whileActive(async (leaseSignal) => {
+      // 模型执行和文件传输期间不持有数据库连接。
+      const { result, savedCount, outputIds } = await lease.whileActive(async (leaseSignal) => {
         const signal = cancellation ? AbortSignal.any([leaseSignal, cancellation]) : leaseSignal;
         signal.throwIfAborted();
         const previous = await this.loadSnapshot(session_id, prepared, signal).catch(rethrowPreparationError);
@@ -101,8 +102,9 @@ export class SessionRunService {
         onStart?.();
         const savedCount = previous?.entries.length ?? 0;
         const logFirstDelta = this.createFirstDeltaLogger(ids);
+        const { sandbox, outputIds } = this.prepareSandbox(session_id, prepared, signal);
         const result = await runPromptWithSession(prompt, {
-          sandbox: this.sandboxes.forUser(prepared),
+          sandbox,
           attachments,
           previous,
           provider,
@@ -118,7 +120,7 @@ export class SessionRunService {
           if (!entry) throw new Error('缺少本轮图片对应的节点');
           await referenceImages(entry, attachments);
         }
-        return { result, savedCount };
+        return { result, savedCount, outputIds };
       });
 
       await retrySave((retry) =>
@@ -128,6 +130,9 @@ export class SessionRunService {
           await lease.finish(tx, prepared.leaf_entry_id);
           await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
           await this.saveMessages(tx, ids, result);
+          if (!result.cancelled && !(await bindAttachments(tx, session_id, ids.reply_message_id, outputIds))) {
+            throw new Error('无法关联本轮生成的文件');
+          }
           await tx.insert('agent.token_usage', {
             ...result.usage,
             tenant_id: prepared.tenant_id,
@@ -165,6 +170,24 @@ export class SessionRunService {
     const rows = await tx.query('SELECT 1 FROM agent.sessions WHERE id = $1', [session_id]);
     if (rows.length === 0) throw new Error('会话不存在');
     throw new ChatCapacityBusy();
+  }
+
+  /** 仅 Worker 接触 OSS。工具只得到交付结果，数据库重试复用已上传的附件 ID。 */
+  private prepareSandbox(session_id: string, owner: StoredSession, signal: AbortSignal) {
+    const options = this.sandboxes.forUser(owner);
+    const outputIds: string[] = [];
+    const publish = async (name: string, content: Buffer) => {
+      signal.throwIfAborted();
+      const id = randomUUID();
+      const object_key = this.storage.key(owner.tenant_id, session_id, id);
+      const mime_type = 'application/octet-stream';
+      await stageAttachments(this.dataSource, [{ id, session_id, name, mime_type, size: content.length, object_key }]);
+      signal.throwIfAborted();
+      await this.storage.put(object_key, content, mime_type, name);
+      signal.throwIfAborted();
+      outputIds.push(id);
+    };
+    return { sandbox: options && { ...options, publish }, outputIds };
   }
 
   /** 通过消息或 Pi 节点定位同一会话的附件。历史图片按需读取，兼容尚未迁移的旧行。 */

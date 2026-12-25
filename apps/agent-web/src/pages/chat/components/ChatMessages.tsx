@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, useRef } from 'react';
-import { Alert } from 'antd';
+import { Alert, Flex } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
 import { FileCard } from '@ant-design/x';
 import type { ChatMessage } from '@/services/chat';
 import ChatNavigation from './ChatNavigation';
@@ -42,6 +43,31 @@ function MessageFiles({ files }: { files: NonNullable<ChatMessage['attachments']
   return <FileCard.List items={items} overflow="wrap" />;
 }
 
+/** 始终链接同源附件接口，点击时才校验归属并签发短期下载地址。 */
+function Downloads({ files }: { files: NonNullable<ChatMessage['attachments']> }) {
+  return (
+    <Flex wrap gap="small">
+      {files.map(
+        ({ key, name, byte, src }) =>
+          typeof src === 'string' && (
+            <a key={key} href={src} referrerPolicy="no-referrer" aria-label={`下载 ${name}`} title={name}>
+              <FileCard
+                type="file"
+                name={name}
+                byte={byte}
+                description={({ size }) => (
+                  <Flex align="center" gap="small">
+                    {size} <DownloadOutlined /> 下载
+                  </Flex>
+                )}
+              />
+            </a>
+          ),
+      )}
+    </Flex>
+  );
+}
+
 interface ChatMessagesProps {
   chat: ReturnType<typeof useChat>;
 }
@@ -62,9 +88,12 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
         ref={listRef}
         aria-label="聊天记录"
         aria-busy={chat.loadingMessages}
-        items={items.map(({ attachments, ...item }) =>
-          attachments?.length ? { ...item, header: <MessageFiles files={attachments} /> } : item,
-        )}
+        items={items.map(({ attachments, ...item }) => {
+          if (!attachments?.length) return item;
+          return item.role === 'assistant'
+            ? { ...item, footer: <Downloads files={attachments} /> }
+            : { ...item, header: <MessageFiles files={attachments} /> };
+        })}
         role={{
           user: ({ key }) => ({
             'data-question': key,

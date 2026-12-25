@@ -17,3 +17,5 @@ export { ChatRunLease1797350677000 } from './migrations/1797350677000-ChatRunLea
 export { TokenUsage1798100000000 } from './migrations/1798100000000-TokenUsage';
 export { MessageAttachments1798200000000 } from './migrations/1798200000000-MessageAttachments';
 export { OssAttachments1798210000000 } from './migrations/1798210000000-OssAttachments';
+
+export { bindAttachments, stageAttachments } from './attachments';

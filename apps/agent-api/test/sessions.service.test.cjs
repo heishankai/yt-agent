@@ -81,6 +81,22 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
     status: 404,
   });
   await assert.rejects(service.attachment(created.id, message.id, 0, owner), { status: 404 });
+
+  const reply = await messages.save({ session_id: created.id, role: 'assistant', content: '已生成' });
+  const file = { name: '汇总.xlsx', mime_type: 'application/octet-stream', size: 1024 };
+  await runner.query(
+    `INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,size,object_key)
+     VALUES ($1,$2,0,$3,$4,$5,'test/output')`,
+    [created.id, reply.id, file.name, file.mime_type, file.size],
+  );
+  const result = (await service.listMessages(created.id, owner)).find((item) => item.id === reply.id);
+  assert.deepEqual(result.attachments, [file]);
+  storage.accessUrl = t.mock.fn(async () => 'https://example.invalid/output');
+  await assert.rejects(service.attachment(other.id, reply.id, 0, owner), { status: 404 });
+  await assert.rejects(service.attachment(created.id, reply.id, 0, { ...owner, tenant_id: 'other' }), { status: 404 });
+  assert.equal(storage.accessUrl.mock.callCount(), 0);
+  assert.deepEqual(await service.attachment(created.id, reply.id, 0, owner), { url: 'https://example.invalid/output' });
+  assert.deepEqual(storage.accessUrl.mock.calls[0].arguments, ['test/output']);
 });
 
 test('排队、延迟、执行和重试中的聊天不可删除，失败后可删除', async (t) => {

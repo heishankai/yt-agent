@@ -9,7 +9,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AgentSession, AgentMessage } from '@yt-agent/database';
+import { AgentSession, AgentMessage, stageAttachments, bindAttachments } from '@yt-agent/database';
 import type { MessageAttachment, ModelUsage, AttachmentUpload, TokenUsage, TurnUsage } from '@yt-agent/types';
 import { IsNull, Repository } from 'typeorm';
 import { JobsService } from '../jobs/jobs.service';
@@ -215,12 +215,7 @@ export class SessionsService {
         }
       }),
     );
-    await this.sessions.query(
-      `INSERT INTO agent.message_attachments(id,session_id,name,mime_type,size,object_key,expires_at)
-       SELECT id,session_id,name,mime_type,size,object_key,now()+interval '24 hours'
-       FROM jsonb_to_recordset($1) AS f(id uuid,session_id uuid,name text,mime_type text,size int,object_key text)`,
-      [JSON.stringify(uploads)],
-    );
+    await stageAttachments(this.sessions.manager, uploads);
     return tickets;
   }
 
@@ -286,15 +281,8 @@ export class SessionsService {
         [session_id, owner.tenant_id, owner.principal_id, content],
       );
       if (!message) throw new NotFoundException('会话不存在');
-      if (ids.length) {
-        const [, bound] = await tx.query(
-          `UPDATE agent.message_attachments a SET message_id=$2, position=f.n-1, expires_at=NULL
-           FROM unnest($3::uuid[]) WITH ORDINALITY AS f(id,n)
-           WHERE a.session_id=$1 AND a.id=f.id AND a.expires_at>clock_timestamp()`,
-          [session_id, message.id, ids],
-        );
-        if (bound !== ids.length) throw new ConflictException('附件已过期或已被使用');
-      }
+      if (!(await bindAttachments(tx, session_id, message.id, ids)))
+        throw new ConflictException('附件已过期或已被使用');
       return message;
     });
   }

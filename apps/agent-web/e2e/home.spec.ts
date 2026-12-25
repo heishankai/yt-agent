@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './fixtures';
 
 const base = '**/yt-agent/api/sessions';
@@ -722,4 +723,43 @@ test('订阅前已完成时直接读取历史，不再轮询', async ({ page }) 
   await page.getByRole('textbox').press('Enter');
   await expect(page.getByLabel('聊天记录').locator('.x-markdown')).toHaveText('预计周五到货。');
   expect(queries).toBe(0);
+});
+
+test('生成完成后按顺序展示下载卡片，刷新后仍通过消息接口按需下载', async ({ page }) => {
+  const name = '省份运费.csv';
+  const attachments = [name, '明细.xlsx'].map((name) => ({ name, size: 1234, mime_type: 'application/octet-stream' }));
+  let finished = false;
+  let downloads = 0;
+  await page.route(job + '/stream', (route) => {
+    finished = true;
+    return route.fulfill(completed);
+  });
+  await page.route(path + '/messages', (route) => route.fulfill(ok(finished ? [user, { ...reply, attachments }] : [])));
+  await page.route(path + '/messages/m2/attachments/0', (route) => {
+    downloads++;
+    return route.fulfill({
+      contentType: 'application/octet-stream',
+      headers: {
+        'content-disposition': `attachment; filename="download"; filename*=UTF-8''${encodeURIComponent(name)}`,
+      },
+      body: '省份,运费\n浙江,100',
+    });
+  });
+  await openChat(page);
+  await page.getByRole('textbox').fill(user.content);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  const cards = page.getByLabel('聊天记录').getByRole('link', { name: /^下载 / });
+  for (let i = 0; i < 2; i++) {
+    if (i) await openChat(page);
+    await expect(cards).toHaveCount(2);
+    await expect(cards.first()).toHaveAccessibleName('下载 ' + name);
+    await expect(cards.last()).toHaveAttribute('href', '/yt-agent/api/sessions/s1/messages/m2/attachments/1');
+    expect(downloads).toBe(i);
+    const download = page.waitForEvent('download');
+    await cards.first().click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(name);
+    expect(await readFile(await file.path(), 'utf8')).toBe('省份,运费\n浙江,100');
+    expect(downloads).toBe(i + 1);
+  }
 });

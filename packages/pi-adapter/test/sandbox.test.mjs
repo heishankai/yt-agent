@@ -210,3 +210,69 @@ test('读取二进制和过大文件时不把文件内容带回模型', async (t
     }
   });
 });
+
+test('只交付指定文件，拒绝路径、链接、空文件、超限和重复交付', async (t) => {
+  const { sandbox, box, files, run, create } = fixture(t);
+  const name = '运费.xlsx';
+  const data = Buffer.from([0, 255, 1, 2]);
+  files.set('/home/user/' + name, data);
+  const info = { type: 'file', size: data.length };
+  box.files.getInfo = async () => info;
+  sandbox.publish = t.mock.fn(async () => {});
+  await run(async (call) => {
+    const send = (name) => call('publish_file', { name });
+    for (const invalid of [
+      '../a.csv',
+      'dir/a.txt',
+      'a\\b.csv',
+      '.env.csv',
+      'a\n.csv',
+      'a.html',
+      'a'.repeat(256) + '.txt',
+    ]) {
+      await assert.rejects(send(invalid), /文件名/);
+    }
+    assert.equal(create.mock.callCount(), 0);
+    const result = await send(name);
+    assert.deepEqual(sandbox.publish.mock.calls[0].arguments, [name, data]);
+    assert.deepEqual(result.details, { name, size: data.length });
+    await assert.rejects(send(name), /重复/);
+    info.size = 50 * 1024 * 1024;
+    await assert.rejects(send('2.csv'), /超过/);
+    info.size = 0;
+    await assert.rejects(send('2.csv'), /非空/);
+    info.size = 1;
+    info.symlinkTarget = '/tmp/other';
+    await assert.rejects(send('2.csv'), /普通文件/);
+    assert.equal(sandbox.publish.mock.callCount(), 1);
+    delete info.symlinkTarget;
+    for (let i = 2; i <= 8; i++) {
+      files.set('/home/user/' + i + '.csv', 'x');
+      await send(i + '.csv');
+    }
+    await assert.rejects(send('9.csv'), /数量/);
+  });
+});
+
+test('文件读取时变化或上传失败时不泄露 SDK 信息，允许同名重试', async (t) => {
+  const { sandbox, box, files, run } = fixture(t);
+  const name = '报表.csv';
+  const path = '/home/user/' + name;
+  box.files.getInfo = async () => ({ type: 'file', size: 3 });
+  sandbox.publish = t.mock.fn(async () => {
+    throw new Error('private-oss-url');
+  });
+  await run(async (call) => {
+    const send = () => call('publish_file', { name });
+    for (const content of ['a', 'abcd']) {
+      files.set(path, content);
+      await assert.rejects(send(), /交付失败/);
+    }
+    assert.equal(sandbox.publish.mock.callCount(), 0);
+    files.set(path, 'abc');
+    await assert.rejects(send(), { message: /^文件交付失败[^a-z]+$/ });
+    sandbox.publish.mock.mockImplementation(async () => {});
+    await send();
+    assert.equal(sandbox.publish.mock.callCount(), 2);
+  });
+});

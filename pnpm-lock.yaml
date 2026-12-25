@@ -239,6 +239,9 @@ importers:
       '@yt-agent/config':
         specifier: workspace:*
         version: link:../config
+      '@yt-agent/constants':
+        specifier: workspace:*
+        version: link:../constants
       '@yt-agent/types':
         specifier: workspace:*
         version: link:../types
