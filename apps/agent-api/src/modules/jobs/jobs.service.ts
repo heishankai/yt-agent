@@ -41,6 +41,8 @@ function runState(state: JobState, job: Job) {
  * @returns 面向用户的失败说明。
  */
 function describeFailure(reason?: string): string {
+  if (reason === '读取附件失败，请稍后重试') return reason;
+  if (reason === '当前模型不支持图片') return '当前模型不支持图片，请切换模型后重试。';
   if (reason === '模型返回了空文本' || reason === '模型未返回助手消息') {
     return '模型未返回回复内容，请稍后再试。';
   }

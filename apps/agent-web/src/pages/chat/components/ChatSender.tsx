@@ -1,6 +1,9 @@
-import { BorderBeam, Button, Dropdown, Flex } from 'antd';
-import { DownOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { useRef, type ComponentRef } from 'react';
+import { BorderBeam, Button, Dropdown, Flex, message } from 'antd';
+import { DownOutlined, LinkOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { Attachments, Sender } from '@ant-design/x';
 import { ChatInput } from '../styled';
+import { acceptedFiles, attachmentError, supportedFiles } from '@/services/attachments';
 
 // type
 import type { useChat } from '@/hooks';
@@ -21,7 +24,11 @@ const senderColors = [
  * @returns 聊天输入框。
  */
 export default function ChatSender({ chat }: ChatSenderProps) {
-  const { model, models } = chat;
+  const { model, models, attachments } = chat;
+  const senderRef = useRef<ComponentRef<typeof Sender>>(null);
+  const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null);
+  const hasAttachments = attachments.length > 0;
+  const attachmentsDisabled = chat.loadingMessages || chat.loading;
   const items = models.map(({ provider, name, model_id, available }) => ({
     key: provider,
     label: name,
@@ -33,11 +40,42 @@ export default function ChatSender({ chat }: ChatSenderProps) {
   return (
     <BorderBeam count={2} size={240} color={senderColors}>
       <ChatInput
+        ref={senderRef}
         value={chat.prompt}
         loading={chat.loading}
         onChange={chat.setPrompt}
         onSubmit={chat.handleSubmit}
         onCancel={chat.handleCancel}
+        onPasteFile={(files) => {
+          if (!attachmentsDisabled) Array.from(files).forEach((file) => attachmentsRef.current?.upload(file));
+        }}
+        header={
+          <Sender.Header
+            forceRender
+            open={hasAttachments}
+            closable={false}
+            style={{ border: 0 }}
+            styles={{ content: { padding: 0 } }}
+          >
+            <Attachments
+              key={chat.session_id}
+              ref={attachmentsRef}
+              disabled={attachmentsDisabled}
+              multiple
+              overflow="scrollX"
+              items={attachments}
+              beforeUpload={() => false}
+              styles={{ upload: { display: 'none' } }}
+              onChange={({ fileList }) => {
+                const error = attachmentError(fileList);
+                if (error) return void message.error({ key: 'attachment', content: error });
+                chat.setAttachments(fileList);
+              }}
+              getDropContainer={() => senderRef.current?.nativeElement}
+              placeholder={{ title: '松开添加附件' }}
+            />
+          </Sender.Header>
+        }
         placeholder="今天想帮你做些什么？"
         submitType="enter"
         autoSize={{ minRows: 3 }}
@@ -51,7 +89,7 @@ export default function ChatSender({ chat }: ChatSenderProps) {
             overscrollBehaviorY: 'none',
           },
           content: {
-            padding: '16px 16px 8px',
+            padding: hasAttachments ? '0 16px 8px' : '16px 16px 8px',
           },
           footer: {
             padding: '4px 12px 12px',
@@ -60,7 +98,14 @@ export default function ChatSender({ chat }: ChatSenderProps) {
         footer={(_, { components: { SendButton, LoadingButton } }) => (
           <Flex align="center" justify="space-between">
             {/* 附件入口 */}
-            <Button type="text" aria-label="添加附件" icon={<PlusOutlined />} disabled />
+            <Button
+              type="text"
+              aria-label="添加附件"
+              title={supportedFiles}
+              icon={<LinkOutlined />}
+              disabled={attachmentsDisabled}
+              onClick={() => attachmentsRef.current?.select({ multiple: true, accept: acceptedFiles })}
+            />
 
             {/* 模型选择及发送 */}
             <Flex align="center" gap={8}>

@@ -1,5 +1,7 @@
-import { lazy, Suspense, useRef } from 'react';
+import { lazy, Suspense, useEffect, useState, useRef } from 'react';
 import { Alert } from 'antd';
+import { FileCard } from '@ant-design/x';
+import type { ChatMessage } from '@/services/chat';
 import ChatNavigation from './ChatNavigation';
 import ChatThinking from './ChatThinking';
 
@@ -22,6 +24,24 @@ function AssistantReply({ content, streaming }: { content: string; streaming: bo
   );
 }
 
+/** 仅为屏幕上的本地预览创建临时 URL，切换会话或换成服务端地址后释放。 */
+function MessageFiles({ files }: { files: NonNullable<ChatMessage['attachments']> }) {
+  const [items, setItems] = useState<{ key: number; name: string; src: string | undefined }[]>([]);
+  useEffect(() => {
+    const urls: string[] = [];
+    setItems(
+      files.map(({ src, ...file }) => {
+        if (!src || typeof src === 'string') return { ...file, src };
+        const url = URL.createObjectURL(src);
+        urls.push(url);
+        return { ...file, src: url };
+      }),
+    );
+    return () => urls.forEach((url) => URL.revokeObjectURL(url));
+  }, [files]);
+  return <FileCard.List items={items} overflow="wrap" />;
+}
+
 interface ChatMessagesProps {
   chat: ReturnType<typeof useChat>;
 }
@@ -42,7 +62,9 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
         ref={listRef}
         aria-label="聊天记录"
         aria-busy={chat.loadingMessages}
-        items={items}
+        items={items.map(({ attachments, ...item }) =>
+          attachments?.length ? { ...item, header: <MessageFiles files={attachments} /> } : item,
+        )}
         role={{
           user: ({ key }) => ({
             'data-question': key,

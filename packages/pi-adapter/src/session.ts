@@ -13,8 +13,9 @@ import {
   type SessionHeader,
   type AgentSession,
 } from '@earendil-works/pi-coding-agent';
-import { systemPrompt } from './prompts/index.js';
-import { activeToolNames, customTools } from './tools/index.js';
+import { sandboxPrompt, systemPrompt } from './prompts/index.js';
+import { TurnSandbox, type SandboxOptions } from './sandbox/fc.js';
+import { sessionTools } from './tools/index.js';
 
 /** PostgreSQL 恢复 Pi 会话时需要的原生记录和续聊位置。 */
 export interface PiSessionSnapshot {
@@ -51,7 +52,7 @@ function resolveModel(runtime: ModelRuntime, { piProvider, baseUrl, modelId }: M
           id: modelId,
           name: modelId,
           reasoning: false,
-          input: ['text'],
+          input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: 128_000,
           maxTokens: 16_384,
@@ -73,6 +74,7 @@ export async function createPiSession(
   agentDir: string,
   snapshot?: PiSessionSnapshot,
   config?: ModelConfig,
+  sandbox?: TurnSandbox,
 ) {
   const manager = snapshot
     ? SessionManager.inMemory(cwd, undefined, [snapshot.header, ...snapshot.entries.map(restoreEntry)])
@@ -88,7 +90,7 @@ export async function createPiSession(
     cwd,
     agentDir,
     settingsManager,
-    systemPromptOverride: () => systemPrompt,
+    systemPromptOverride: () => (sandbox ? sandboxPrompt : systemPrompt),
   });
   await resourceLoader.reload();
 
@@ -98,8 +100,7 @@ export async function createPiSession(
     settingsManager,
     resourceLoader,
     sessionManager: manager,
-    customTools,
-    tools: activeToolNames,
+    ...sessionTools(sandbox),
   };
 
   if (!config) return (await createAgentSession(options)).session;
@@ -122,17 +123,23 @@ export async function createPiSession(
 export interface PiSessionOptions {
   previous?: PiSessionSnapshot | undefined;
   provider?: ModelProvider;
+  signal?: AbortSignal | undefined;
+  sandbox?: SandboxOptions | undefined;
 }
 
 /** 每轮独立的 Pi 工作目录，成功、失败和中止时都释放会话并清理文件。 */
 export async function withPiSession<T>(
-  { previous, provider }: PiSessionOptions,
+  { previous, provider, sandbox, signal }: PiSessionOptions,
   run: (session: AgentSession) => Promise<T>,
 ): Promise<T> {
   const config = modelConfig(process.env, provider);
   const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
+  const turn = sandbox && new TurnSandbox(sandbox);
+  const close = () => void turn?.close();
+  signal?.addEventListener('abort', close, { once: true });
   try {
-    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config);
+    signal?.throwIfAborted();
+    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config, turn);
     try {
       return await run(session);
     } finally {
@@ -140,6 +147,8 @@ export async function withPiSession<T>(
       await session.modelRuntime.dispose();
     }
   } finally {
+    signal?.removeEventListener('abort', close);
+    await turn?.close();
     await rm(cwd, { recursive: true, force: true });
   }
 }

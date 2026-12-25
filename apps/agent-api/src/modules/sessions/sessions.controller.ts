@@ -1,5 +1,6 @@
 import {
   Controller,
+  Res,
   Delete,
   Get,
   Header,
@@ -9,6 +10,7 @@ import {
   Param,
   Query,
   ParseUUIDPipe,
+  ParseIntPipe,
   HttpCode,
   BadRequestException,
   HttpStatus,
@@ -16,6 +18,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SessionsService } from './sessions.service';
+import { attachmentIds } from './attachments';
 import { chatModels } from '@yt-agent/config';
 import { JobsService, selectProvider } from '../jobs/jobs.service';
 
@@ -114,6 +117,11 @@ export class SessionsController {
     return this.sessionsService.remove(session_id, this.getOwner());
   }
 
+  @Post(':session_id/attachments')
+  prepareUploads(@Param('session_id', ParseUUIDPipe) session_id: string, @Body('files') files: unknown) {
+    return this.sessionsService.prepareUploads(session_id, this.getOwner(), files);
+  }
+
   /**
    * 保存当前用户的提问，并提交模型任务。
    * @param session_id 当前选中的会话 ID。
@@ -127,6 +135,7 @@ export class SessionsController {
     @Body('prompt') prompt: unknown,
     @Body('provider') provider: unknown,
     @Body('branch_id') previousTarget?: unknown,
+    @Body('attachments') files?: unknown,
   ) {
     const owner = this.getOwner();
     this.checkLegacyTarget(session_id, previousTarget);
@@ -136,13 +145,15 @@ export class SessionsController {
     }
 
     const selected = selectProvider(provider);
-    const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt);
+    const attachments = attachmentIds(files);
+    const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt, attachments);
 
     return this.sessionsService.enqueueRun(message.session_id, owner, (id) =>
       this.jobsService.submitPrompt({
         session_id: id,
         provider: selected,
         prompt: message.content,
+        ...(attachments.length && { has_attachments: true }),
         user_message_id: message.id,
         reply_message_id: randomUUID(),
       }),
@@ -196,5 +207,20 @@ export class SessionsController {
   listMessages(@Param('session_id', ParseUUIDPipe) session_id: string, @Query('branch_id') previousTarget?: unknown) {
     this.checkLegacyTarget(session_id, previousTarget);
     return this.sessionsService.listMessages(session_id, this.getOwner());
+  }
+
+  @Get(':session_id/messages/:message_id/attachments/:position')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async attachment(
+    @Param('session_id', ParseUUIDPipe) session_id: string,
+    @Param('message_id', ParseUUIDPipe) message_id: string,
+    @Param('position', ParseIntPipe) position: number,
+    @Res() reply: { redirect(url: string, status: number): void; type(mime: string): void; send(buffer: Buffer): void },
+  ) {
+    const file = await this.sessionsService.attachment(session_id, message_id, position, this.getOwner());
+    if ('url' in file) return reply.redirect(file.url, HttpStatus.FOUND);
+    reply.type(file.mime_type);
+    reply.send(file.data);
   }
 }

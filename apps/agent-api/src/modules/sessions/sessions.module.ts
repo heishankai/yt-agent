@@ -1,3 +1,4 @@
+import { ObjectStorage } from '@yt-agent/storage';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AgentSession, AgentMessage } from '@yt-agent/database';
@@ -10,7 +11,7 @@ import { JobsModule } from '../jobs/jobs.module';
  */
 @Module({
   imports: [TypeOrmModule.forFeature([AgentSession, AgentMessage]), JobsModule],
-  providers: [SessionsService],
+  providers: [SessionsService, ObjectStorage],
   controllers: [SessionsController],
 })
 export class SessionsModule {}

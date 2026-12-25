@@ -1,7 +1,16 @@
-import { ConflictException, Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { ObjectStorage } from '@yt-agent/storage';
+import { parseAttachments, matchesType } from './attachments';
+import {
+  ServiceUnavailableException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { AgentSession, AgentMessage } from '@yt-agent/database';
-import type { ModelUsage, TokenUsage, TurnUsage } from '@yt-agent/types';
+import type { MessageAttachment, ModelUsage, AttachmentUpload, TokenUsage, TurnUsage } from '@yt-agent/types';
 import { IsNull, Repository } from 'typeorm';
 import { JobsService } from '../jobs/jobs.service';
 
@@ -27,6 +36,7 @@ export class SessionsService {
     @InjectRepository(AgentMessage)
     private readonly messages: Repository<AgentMessage>,
     private readonly jobs: JobsService,
+    private readonly storage: ObjectStorage,
   ) {}
 
   /**
@@ -169,11 +179,15 @@ export class SessionsService {
 
   async listMessages(session_id: string, owner: SessionOwner) {
     const session = await this.getById(session_id, owner);
+    // 历史列表只读取文件信息，图片按需加载。
     const load = () =>
-      this.messages.find({
-        where: { session_id: session.id },
-        order: { created_at: 'ASC', id: 'ASC' },
-      });
+      this.messages.query<(AgentMessage & { attachments: MessageAttachment[] })[]>(
+        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.created_at,
+          ARRAY(SELECT json_build_object('name', a.name, 'mime_type', a.mime_type, 'size', a.size)
+                FROM agent.message_attachments a WHERE a.message_id = m.id ORDER BY a.position) AS attachments
+       FROM agent.messages m WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,
+        [session.id],
+      );
     const messages = await load();
     const last = messages.at(-1);
     if (last?.role !== 'user' || last.pi_entry_id) return messages;
@@ -185,28 +199,103 @@ export class SessionsService {
     return messages;
   }
 
-  /**
-   * 在当前用户的会话中保存一条提问。
-   * @param session_id 会话 ID。
-   * @param owner 当前租户和用户身份。
-   * @param prompt 用户输入的问题。
-   * @returns 已保存的用户消息，包含消息 ID 和创建时间。
-   */
-  async saveUserMessage(session_id: string, owner: SessionOwner, prompt: string): Promise<AgentMessage> {
-    const content = prompt.trim();
-    if (!content) {
-      throw new BadRequestException('prompt 不能为空');
-    }
-
-    // 把归属校验和保存合成一条语句，避免并发删除导致外键冲突。
-    const [message] = await this.messages.query<AgentMessage[]>(
-      `INSERT INTO agent.messages (session_id, role, content)
-       SELECT id, 'user', $4 FROM agent.sessions
-       WHERE id = $1 AND tenant_id = $2 AND principal_id = $3 FOR KEY SHARE
-       RETURNING *`,
-      [session_id, owner.tenant_id, owner.principal_id, content],
+  async prepareUploads(session_id: string, owner: SessionOwner, input: unknown): Promise<AttachmentUpload[]> {
+    const files = parseAttachments(input);
+    const session = await this.getById(session_id, owner);
+    const uploads = files.map((file) => {
+      const id = randomUUID();
+      return { ...file, id, session_id: session.id, object_key: this.storage.key(owner.tenant_id, session.id, id) };
+    });
+    const tickets = await Promise.all(
+      uploads.map(async ({ id, object_key, size, mime_type }) => {
+        try {
+          return { id, ...(await this.storage.upload(object_key, size, mime_type)) };
+        } catch {
+          throw new ServiceUnavailableException('附件存储暂不可用');
+        }
+      }),
     );
-    if (!message) throw new NotFoundException('会话不存在');
-    return message;
+    await this.sessions.query(
+      `INSERT INTO agent.message_attachments(id,session_id,name,mime_type,size,object_key,expires_at)
+       SELECT id,session_id,name,mime_type,size,object_key,now()+interval '24 hours'
+       FROM jsonb_to_recordset($1) AS f(id uuid,session_id uuid,name text,mime_type text,size int,object_key text)`,
+      [JSON.stringify(uploads)],
+    );
+    return tickets;
+  }
+
+  async attachment(
+    session_id: string,
+    message_id: string,
+    position: number,
+    owner: SessionOwner,
+  ): Promise<{ url: string } | { data: Buffer; mime_type: string }> {
+    const [file] = await this.messages.query<{ object_key: string | null; data: Buffer; mime_type: string }[]>(
+      `SELECT a.object_key, a.data, a.mime_type FROM agent.message_attachments a
+       JOIN agent.sessions s ON s.id = a.session_id
+       WHERE s.id = $1 AND s.tenant_id = $2 AND s.principal_id = $3 AND a.message_id = $4 AND a.position = $5`,
+      [session_id, owner.tenant_id, owner.principal_id, message_id, position],
+    );
+    if (!file) throw new NotFoundException('附件不存在');
+    return file.object_key ? { url: await this.storage.accessUrl(file.object_key) } : file;
+  }
+
+  /** 图片仅读文件头，文本按上限校验 UTF-8。等待 OSS 时不占用数据库事务。 */
+  private async verifyUploads(session_id: string, owner: SessionOwner, ids: string[]) {
+    const files = await this.sessions.query<(MessageAttachment & { object_key: string })[]>(
+      `SELECT a.name,a.mime_type,a.size,a.object_key FROM agent.message_attachments a
+       JOIN agent.sessions s ON s.id=a.session_id
+       WHERE s.id=$1 AND s.tenant_id=$2 AND s.principal_id=$3 AND a.id=ANY($4::uuid[])
+         AND a.expires_at>now()`,
+      [session_id, owner.tenant_id, owner.principal_id, ids],
+    );
+    if (files.length !== ids.length) throw new BadRequestException('附件不存在、已过期或已使用');
+    parseAttachments(files);
+    await Promise.all(
+      files.map(async ({ object_key, size, mime_type }) => {
+        try {
+          const length = await this.storage.size(object_key);
+          if (
+            length === size &&
+            matchesType(await this.storage.get(object_key, mime_type === 'text/plain' ? size : 12), mime_type)
+          )
+            return;
+        } catch {
+          throw new ServiceUnavailableException('无法读取上传的附件，请重新发送');
+        }
+        throw new BadRequestException('附件大小或内容与声明不符，请使用图片或 UTF-8 文本文件');
+      }),
+    );
+  }
+
+  async saveUserMessage(
+    session_id: string,
+    owner: SessionOwner,
+    prompt: string,
+    ids: string[] = [],
+  ): Promise<AgentMessage> {
+    const content = prompt.trim();
+    if (!content) throw new BadRequestException('prompt 不能为空');
+    if (ids.length) await this.verifyUploads(session_id, owner, ids);
+
+    return this.sessions.manager.transaction(async (tx) => {
+      const [message] = await tx.query<AgentMessage[]>(
+        `INSERT INTO agent.messages(session_id,role,content)
+         SELECT id,'user',$4 FROM agent.sessions
+         WHERE id=$1 AND tenant_id=$2 AND principal_id=$3 FOR KEY SHARE RETURNING *`,
+        [session_id, owner.tenant_id, owner.principal_id, content],
+      );
+      if (!message) throw new NotFoundException('会话不存在');
+      if (ids.length) {
+        const [, bound] = await tx.query(
+          `UPDATE agent.message_attachments a SET message_id=$2, position=f.n-1, expires_at=NULL
+           FROM unnest($3::uuid[]) WITH ORDINALITY AS f(id,n)
+           WHERE a.session_id=$1 AND a.id=f.id AND a.expires_at>clock_timestamp()`,
+          [session_id, message.id, ids],
+        );
+        if (bound !== ids.length) throw new ConflictException('附件已过期或已被使用');
+      }
+      return message;
+    });
   }
 }

@@ -23,6 +23,17 @@ async function openChat(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await page.route(base + '/chats', (route) => route.fulfill(ok([chat])));
+  await page.route(path + '/attachments', (route) =>
+    route.fulfill(
+      ok(
+        route
+          .request()
+          .postDataJSON()
+          .files.map((_: unknown, i: number) => ({ id: 'file-' + i, url: '/direct/' + i, headers: {} })),
+      ),
+    ),
+  );
+  await page.route('**/direct/*', (route) => route.fulfill({ status: 200 }));
   await page.route(path + '/messages', (route) => route.fulfill(ok([])));
   await page.route(path + '/runs', (route) => route.fulfill(ok({ job_id: '42' })));
   await page.route(job + '/stream', (route) => route.fulfill(completed));
@@ -368,6 +379,151 @@ test('切换已有聊天和新聊天时分别保留输入草稿', async ({ page 
   await expect(input).toHaveValue('采购数量是多少？');
   await page.getByText('新建聊天', { exact: true }).click();
   await expect(input).toHaveValue('预计几点送到？');
+});
+
+test('多选附件后切换会话保留草稿，移除单个文件后其余文件随文字一起发送', async ({ page }) => {
+  const posts: unknown[] = [];
+  const uploads: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'POST') posts.push(req.postDataJSON());
+    if (req.method() === 'PUT') uploads.push(req.postDataBuffer()!.toString());
+  });
+  await openChat(page);
+  const input = page.getByRole('textbox');
+  const send = page.getByRole('button', { name: '发送', exact: true });
+  await input.fill('分析运费');
+  const picker = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '添加附件' }).click();
+  const chooser = await picker;
+  await chooser.setFiles(
+    ['运费.csv', '备注.txt'].map((name) => ({ name, mimeType: 'text/plain', buffer: Buffer.from('test') })),
+  );
+  const cards = page.locator('.ant-file-card-list-item');
+  await expect(cards).toHaveCount(2);
+  await expect(send).toBeEnabled();
+  await expect(page.locator('.ant-attachment-list-upload-btn')).toBeHidden();
+  await expect(page.locator('.ant-sender-header')).toHaveCSS('border-bottom-width', '0px');
+  await page.getByText('新建聊天', { exact: true }).click();
+  await expect(cards).toHaveCount(0);
+  await page.getByText(chat.title).click();
+  await expect(cards).toHaveCount(2);
+  await expect(input).toHaveValue('分析运费');
+  const card = cards.filter({ hasText: '备注' });
+  await card.hover();
+  await card.locator('.ant-file-card-list-remove').click();
+  await expect(card).toBeHidden();
+  expect(posts).toEqual([]);
+  expect(uploads).toEqual([]);
+  await page.route(path + '/messages', (route) =>
+    route.fulfill(
+      ok([
+        { ...user, content: '分析运费', attachments: [{ name: '运费.csv', mime_type: 'text/plain', size: 4 }] },
+        reply,
+      ]),
+    ),
+  );
+  await send.click();
+  await expect
+    .poll(() => posts)
+    .toEqual([
+      { files: [{ name: '运费.csv', size: 4 }] },
+      { prompt: '分析运费', provider: 'openai', attachments: ['file-0'] },
+    ]);
+  expect(uploads).toEqual(['test']);
+  await expect(page.getByLabel('聊天记录')).toContainText('运费');
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.ant-sender-header')).toBeHidden();
+});
+
+for (const mode of ['失败', '取消']) {
+  test(`直传${mode}保留草稿，不提交任务`, async ({ page }) => {
+    await openChat(page);
+    let submitted = false;
+    await page.route(path + '/runs', (route) => {
+      submitted = true;
+      return route.fulfill(failed);
+    });
+    await page.route('**/direct/*', async (route) => {
+      if (mode === '取消') await page.getByRole('button', { name: '停止回复' }).click();
+      await route.fulfill({ status: 503 });
+    });
+    const input = page.getByRole('textbox');
+    await input.fill('分析运费');
+    const picker = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: '添加附件' }).click();
+    await (await picker).setFiles({ name: '运费.csv', mimeType: 'text/plain', buffer: Buffer.from('test') });
+    await expect(page.locator('.ant-file-card-list-item')).toHaveCount(1);
+    await input.press('Enter');
+    if (mode === '失败') await expect(page.getByText('运费.csv 上传失败，请重试')).toBeVisible();
+    await expect(input).toHaveValue('分析运费');
+    await expect(page.locator('.ant-sender .ant-file-card-list-item')).toHaveCount(1);
+    expect(submitted).toBe(false);
+  });
+}
+test('允许超过 5 MB 的截图，追加超限文件只提示对应限制并保留原图', async ({ page }) => {
+  await openChat(page);
+  const input = page.getByRole('textbox');
+  const paste = (name: string, size: number) =>
+    input.evaluate(
+      async (target, { name, size }) => {
+        const clipboardData = new DataTransfer();
+        const image = name.endsWith('.png');
+        const parts: BlobPart[] = [new Uint8Array(size)];
+        if (image) {
+          const canvas = document.createElement('canvas');
+          parts.unshift(await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!))));
+        }
+        clipboardData.items.add(new File(parts, name, { type: image ? 'image/png' : 'text/plain' }));
+        target.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+      },
+      { name, size },
+    );
+
+  await paste('截图.png', 6 * 1024 * 1024);
+  const preview = page.getByAltText('截图.png');
+  await expect(preview).toBeVisible();
+  await paste('清单.csv', 129 * 1024);
+  await expect(page.getByText(/文本附件合计不能超过 128 KB/)).toBeVisible();
+  await paste('照片.png', 45 * 1024 * 1024);
+  await expect(page.getByText(/附件合计不能超过 50 MB/)).toBeVisible();
+  await expect(preview).toBeVisible();
+  await expect(page.locator('.ant-file-card-list-item')).toHaveCount(1);
+});
+
+test('欢迎页拖入文件、粘贴截图后按回车一起发送，失败时保留文字和附件', async ({ page }) => {
+  await page.route(base, (route) => route.fulfill(ok({ id: 's1' })));
+  await page.route(path + '/runs', (route) => route.fulfill(failed));
+  await page.goto('/');
+  const input = page.getByRole('textbox');
+  await input.fill('请查看');
+  await input.dispatchEvent('dragenter');
+  await page
+    .getByText('松开添加附件')
+    .filter({ visible: true })
+    .evaluate((target) => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(new File(['hello'], '清单.txt', { type: 'text/plain' }));
+      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+    });
+  await expect(page.getByText('清单', { exact: true })).toBeVisible();
+  await input.evaluate(async (target) => {
+    const canvas = document.createElement('canvas');
+    const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([png], '截图.png', { type: 'image/png' }));
+    target.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+  });
+  await expect(page.getByAltText('截图.png')).toHaveAttribute('src', /^data:image/);
+  const sent = page.waitForRequest(path + '/runs');
+  await input.press('Enter');
+  expect((await sent).postDataJSON()).toMatchObject({
+    prompt: '请查看',
+    attachments: ['file-0', 'file-1'],
+  });
+  await expect(page.getByText('请稍后重试')).toBeVisible();
+  await expect(page.getByAltText('截图.png')).toBeVisible();
+  await expect(page.getByText('清单', { exact: true })).toBeVisible();
+  await expect(input).toHaveValue('请查看');
 });
 
 test('侧栏加载失败只提示一次，刷新后重新加载列表', async ({ page }) => {

@@ -40,3 +40,16 @@ export interface TurnUsage extends ModelUsage {
   context_window: number | null;
   created_at: string;
 }
+
+/** 一次上传的短期授权。消息只携带 id，签名 URL 不写入历史。 */
+export interface AttachmentUpload {
+  id: string;
+  url: string;
+  headers: Record<string, string>;
+}
+
+export interface MessageAttachment {
+  name: string;
+  mime_type: string;
+  size: number;
+}

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import type { UploadFile } from 'antd';
 import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
 import type { ModelProvider, ToolProgress } from '@yt-agent/types';
 import { isNotFound, showError } from '@/utils/request';
 import { createSession, getChatModels, getChats, type SessionMessage } from '@/services/sessions';
 import { cancelPromptJob, submitPromptJob } from '@/services/jobs';
+import { attachmentCards, uploadAttachments } from '@/services/attachments';
 import { readMessages, watchReply, type ChatMessage } from '@/services/chat';
 
 interface ChatRun {
@@ -12,10 +14,12 @@ interface ChatRun {
   job_id?: string;
   tools?: ToolProgress[];
   stopping: boolean;
+  uploading?: boolean;
 }
 
 interface Chat {
   draft: string; // 输入草稿
+  attachments?: UploadFile[]; // 本地附件随会话草稿保留，不写入浏览器存储。
   messages: ChatMessage[]; // 消息列表
   run?: ChatRun;
 }
@@ -90,13 +94,14 @@ export default function useChat() {
     const run = chat?.run;
     if (!run || run.stopping) return;
     run.stopping = true;
+    if (run.uploading) run.controller.abort();
     void requestStop(session_id, run);
   }
 
   const history = useRequest(readMessages, {
     manual: true,
     onSuccess({ messages, run }, [id]) {
-      chats[id] = { draft: chats[id]?.draft ?? '', messages };
+      chats[id] = { draft: chats[id]?.draft ?? '', attachments: chats[id]?.attachments, messages };
       if (run) {
         updateModels({ [id]: run.provider });
         chats[id].run = createRun(run);
@@ -150,13 +155,19 @@ export default function useChat() {
     chat.run = createRun();
     const run = chat.run;
     const { signal } = run.controller;
+    const files = chat.attachments ?? [];
     chat.draft = '';
+    chat.attachments = [];
 
     const base = chat.messages;
-    const user = { key: crypto.randomUUID(), role: 'user' as const, content: prompt };
-    chat.messages = [...base, user];
-
     try {
+      const user: ChatMessage = {
+        key: crypto.randomUUID(),
+        role: 'user',
+        content: prompt,
+        attachments: attachmentCards(files),
+      };
+      chat.messages = [...base, user];
       let id = session_id;
       if (!id) {
         id = (await createSession()).id;
@@ -168,7 +179,11 @@ export default function useChat() {
         if (run.stopping) return;
       }
 
-      const res = await submitPromptJob(id, prompt, model.provider);
+      run.uploading = files.length > 0;
+      const attachments = files.length ? await uploadAttachments(id, files, signal) : [];
+      run.uploading = false;
+      signal.throwIfAborted();
+      const res = await submitPromptJob(id, prompt, model.provider, attachments);
       if (!res.data?.job_id) throw new Error('提交失败');
       run.job_id = res.data.job_id;
       // 提交在途时点击停止，等服务端返回任务 ID 后再发取消请求。
@@ -178,10 +193,12 @@ export default function useChat() {
       void followReply(id, chat);
     } catch (error) {
       if (!signal.aborted) showError(error);
+      if (run.uploading) run.controller.abort();
     } finally {
       if (!run.job_id) {
         chat.messages = base;
         chat.draft ||= prompt;
+        if (files.length) chat.attachments = files;
         chat.run = undefined;
       }
     }
@@ -201,6 +218,10 @@ export default function useChat() {
     handleDeleted,
     isRunning: (id: string) => Boolean(chats[id]?.run),
     handleSubmit,
+    attachments: chat?.attachments ?? [],
+    setAttachments: (files: UploadFile[]) => {
+      if (chat) chat.attachments = files;
+    },
     prompt: chat?.draft ?? '',
     messages: chat?.messages ?? [],
     streaming_key: chat?.run?.key,

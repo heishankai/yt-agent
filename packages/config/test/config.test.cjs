@@ -67,3 +67,18 @@ test('Worker 区分单实例容量和用户限额，拒绝无效并发配置', (
     }
   }
 });
+
+test('FC 仅使用专用凭证，限制域名并校验并发上限', () => {
+  const { sandboxConfig } = require('../dist');
+  assert.equal(sandboxConfig({ E2B_API_KEY: 'other', FC_SANDBOX_API_KEY: '  ' }), undefined);
+  const env = { FC_SANDBOX_API_KEY: 'test' };
+  assert.deepEqual(sandboxConfig(env), {
+    api_key: 'test',
+    domain: 'cn-hangzhou.e2b.fc.aliyuncs.com',
+    template: 'code-interpreter-v1',
+    concurrency: 2,
+  });
+  assert.throws(() => sandboxConfig({ ...env, FC_SANDBOX_REGION: 'host.example/' }), /REGION/);
+  assert.throws(() => sandboxConfig({ ...env, FC_SANDBOX_CONCURRENCY: '0' }), /CONCURRENCY/);
+  assert.throws(() => sandboxConfig({ ...env, E2B_SANDBOX_URL: 'http://localhost' }), /SANDBOX_URL/);
+});

@@ -39,8 +39,9 @@ async function setup(t, replyForRequest = () => '相同回复') {
   await runner.startTransaction();
   const sessions = runner.manager.getRepository(AgentSession);
   const messages = runner.manager.getRepository(AgentMessage);
-  const processor = new AgentRunProcessor(new SessionRunService(runner.manager));
-  return { runner, sessions, messages, processor, modelRequests };
+  const storage = {};
+  const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage, { forUser: () => undefined }));
+  return { runner, sessions, messages, processor, modelRequests, storage };
 }
 
 test('从旧节点续聊时只关联当前路径的新增消息，快照保留其他路径', async (t) => {
@@ -336,4 +337,126 @@ test('同一用户交替追问两个聊天时，模型请求只携带各自的�
       ['user', question],
     ],
   ]);
+});
+
+test('Worker 从本轮消息取回图片和文本，Pi 在同一条用户输入中发送两者', async (t) => {
+  const { runner, sessions, messages, processor, modelRequests, storage } = await setup(t);
+  const { id: session_id } = await sessions.save({ tenant_id: randomUUID(), principal_id: randomUUID() });
+  const prompt = '对照这张截图和表格';
+  const user = await messages.save({ session_id, role: 'user', content: prompt });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const objects = new Map([
+    ['test/image', Buffer.from(png, 'base64')],
+    ['test/csv', Buffer.from('运费,123')],
+  ]);
+  storage.get = async (key) => objects.get(key);
+  await runner.query(
+    `INSERT INTO agent.message_attachments (session_id,message_id, position, name, mime_type, object_key,size)
+     VALUES ($1,$2, 0, '截图.png', 'image/png', 'test/image',$3), ($1,$2, 1, '运费.csv', 'text/plain', 'test/csv',$4)`,
+    [session_id, user.id, objects.get('test/image').length, objects.get('test/csv').length],
+  );
+  await processor.process({
+    name: 'prompt',
+    data: {
+      session_id,
+      user_message_id: user.id,
+      reply_message_id: randomUUID(),
+      prompt,
+      provider: 'qwen',
+      has_attachments: true,
+    },
+  });
+  const [{ content }] = modelRequests[0].filter((message) => message.role === 'user');
+  assert.ok(content.some((part) => part.text?.includes(prompt) && part.text.includes('运费,123')));
+  assert.ok(content.some((part) => part.image_url?.url === 'data:image/png;base64,' + png));
+
+  const [{ ref }] = await runner.query(
+    `SELECT payload#>>'{message,content,1,data}' AS ref
+    FROM agent.session_entries WHERE session_id=$1 AND payload#>>'{message,role}'='user'`,
+    [session_id],
+  );
+  assert.equal(ref, 'attachment:0');
+  const next = await messages.save({ session_id, role: 'user', content: '刚才的截图是什么？' });
+  await processor.process({
+    name: 'prompt',
+    data: {
+      session_id,
+      user_message_id: next.id,
+      reply_message_id: randomUUID(),
+      prompt: next.content,
+      provider: 'qwen',
+    },
+  });
+  assert.ok(JSON.stringify(modelRequests[1]).includes(png));
+});
+
+test('旧附件回读不一致保留原件，成功才替换图片引用，重复迁移无副作用', async (t) => {
+  const { migrateAttachments } = require('../dist/migrate-attachments.js');
+  const { runner, sessions, messages } = await setup(t);
+  const { id } = await sessions.save({ tenant_id: randomUUID(), principal_id: randomUUID() });
+  const bytes = Buffer.from('source');
+  const entry = {
+    id: 'old',
+    type: 'message',
+    message: { role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }] },
+  };
+  await runner.query('INSERT INTO agent.session_entries(session_id,payload) VALUES($1,$2)', [id, entry]);
+  const msg = await messages.save({ session_id: id, role: 'user', content: '历史', pi_entry_id: 'old' });
+  await runner.query(
+    `INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,size,data)
+     VALUES ($1,$2,0,'old.png','image/png',$3,$4)`,
+    [id, msg.id, bytes.length, bytes],
+  );
+  const storage = { key: () => randomUUID(), put: async () => {}, get: async () => Buffer.from('bad') };
+  const run = () => migrateAttachments(runner.manager, storage, id);
+  const read = async () =>
+    (
+      await runner.query(
+        `SELECT a.data,e.payload#>>'{message,content,0,data}' AS ref
+    FROM agent.message_attachments a JOIN agent.session_entries e ON a.session_id=e.session_id WHERE a.message_id=$1`,
+        [msg.id],
+      )
+    )[0];
+  await assert.rejects(run(), /校验失败/);
+  assert.deepEqual(await read(), { data: bytes, ref: bytes.toString('base64') });
+  storage.get = async () => bytes;
+  assert.equal(await run(), 1);
+  assert.deepEqual(await read(), { data: null, ref: 'attachment:0' });
+  assert.equal(await run(), 0);
+});
+
+test('删除聊天、过期草稿都进入清理队列，失败可重试，延迟复查后移除任务', async (t) => {
+  const { AttachmentCleanup } = require('../dist/attachment-cleanup.js');
+  const { runner, sessions } = await setup(t);
+  const { id } = await sessions.save({ tenant_id: randomUUID(), principal_id: randomUUID() });
+  await runner.query(
+    `INSERT INTO agent.message_attachments(session_id,name,mime_type,size,object_key,expires_at)
+    VALUES ($1,'a.txt','text/plain',5,'test/expired',now()-interval '1 hour'),
+    ($1,'b.txt','text/plain',5,'test/deleted',now()+interval '1 hour')`,
+    [id],
+  );
+  const removed = [];
+  const cleanup = new AttachmentCleanup(runner.manager, {
+    remove: async (key) => {
+      if (!key.startsWith('test/')) return;
+      removed.push(key);
+      if (removed.length === 1) throw Error('offline');
+    },
+  });
+  const pending = () => runner.query("SELECT attempts FROM agent.oss_deletions WHERE object_key='test/expired'");
+  await cleanup.process();
+  assert.deepEqual(await pending(), [{ attempts: 1 }]);
+  assert.deepEqual(removed, ['test/expired']);
+  await sessions.delete(id);
+  await runner.query("UPDATE agent.oss_deletions SET retry_at=now(),recheck_at=NULL WHERE object_key='test/expired'");
+  await cleanup.process();
+  assert.deepEqual(await pending(), []);
+  assert.deepEqual(removed.slice(1).sort(), ['test/deleted', 'test/expired']);
+  const [row] = await runner.query(
+    "SELECT retry_at>now() AS deferred FROM agent.oss_deletions WHERE object_key='test/deleted'",
+  );
+  assert.equal(row.deferred, true);
+  await runner.query("UPDATE agent.oss_deletions SET retry_at=now() WHERE object_key='test/deleted'");
+  await cleanup.process();
+  assert.equal(removed.at(-1), 'test/deleted');
 });

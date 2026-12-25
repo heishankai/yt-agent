@@ -81,6 +81,8 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     process.env.REDIS_HOST = '127.0.0.1';
     process.env.REDIS_PORT = docker('port', redis, '6379/tcp').split(':').at(-1);
     process.env.DEV_TENANT_ID = tenant;
+    process.env.FC_SANDBOX_API_KEY = 'offline';
+    process.env.FC_SANDBOX_CONCURRENCY = '2';
     model = await controlledModel();
     Object.assign(process.env, { BASE_URL: model.url, API_KEY: 'test', MODAL: 'local-test', OPENAI_API_KEY: '' });
 
@@ -133,6 +135,33 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     assert.equal(await status('停止测试', queuedChat, queuedJob), 'cancelled');
 
     const first = await startWorker();
+    await t.test('沙箱跨进程共享总量与每人限额，过期后的迟到释放不会误删新名额', async () => {
+      const { SandboxCapacity } = workerRequire('./dist/sandbox-capacity.js');
+      const one = workers[0].get(SandboxCapacity);
+      const two = new SandboxCapacity();
+      const user = (tenant_id, principal_id) => ({ tenant_id, principal_id });
+      try {
+        const a = one.forUser(user('a', '1'));
+        const b = two.forUser(user('a', '1'));
+        const c = two.forUser(user('b', '1'));
+        const d = one.forUser(user('a', '2'));
+        const firstRelease = await a.acquire(5000);
+        assert.equal(await b.acquire(5000), undefined);
+        const secondRelease = await c.acquire(5000);
+        assert.equal(await d.acquire(5000), undefined);
+        await firstRelease();
+        const stale = await b.acquire(1);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(await c.acquire(5000), undefined);
+        const latest = await a.acquire(5000);
+        await stale();
+        assert.equal(await b.acquire(5000), undefined);
+        await latest();
+        await secondRelease();
+      } finally {
+        two.onModuleDestroy();
+      }
+    });
     await t.test(`${instances} 个 Worker 同时等待 ${total} 个模型请求，数据库连接均已归还`, async (t) => {
       assert.equal(first.concurrency, 100);
       for (let i = 1; i < instances; i++) await startWorker();

@@ -122,3 +122,20 @@ export function workerConfig(env: Env = process.env) {
     max_active_chats_per_user: concurrencyLimit(env, 'MAX_ACTIVE_CHATS_PER_USER', 5),
   };
 }
+
+/** 只有 Worker 配置了 FC 专用密钥才开放沙箱工具，地域同时确定控制面和数据面。 */
+export function sandboxConfig(env: Env = process.env) {
+  const api_key = env.FC_SANDBOX_API_KEY?.trim();
+  if (!api_key) return undefined;
+
+  const region = setting(env, 'FC_SANDBOX_REGION', 'cn-hangzhou').trim();
+  if (!/^[a-z]+(-[a-z0-9]+)+$/.test(region)) throw new Error('FC_SANDBOX_REGION 必须是阿里云地域 ID');
+  if (env.E2B_SANDBOX_URL) throw new Error('FC 云沙箱不允许覆盖 E2B_SANDBOX_URL');
+
+  return {
+    api_key,
+    domain: `${region}.e2b.fc.aliyuncs.com`,
+    template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
+    concurrency: concurrencyLimit(env, 'FC_SANDBOX_CONCURRENCY', 2),
+  };
+}

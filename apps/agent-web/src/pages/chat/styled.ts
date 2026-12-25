@@ -100,6 +100,18 @@ export const ChatInput = styled(Sender)`
   background: #fff;
   transition: box-shadow 0.25s;
 
+  .ant-file-card-list-item .ant-file-card-image {
+    width: 112px;
+    height: 112px;
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .ant-file-card-image img {
+    height: 100%;
+    object-fit: cover;
+  }
+
   &.ant-sender.ant-sender-main {
     border-radius: 24px;
     border-color: #e6e6ef;

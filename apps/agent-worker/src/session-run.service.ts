@@ -1,3 +1,5 @@
+import { SandboxCapacity } from './sandbox-capacity';
+import { ObjectStorage } from '@yt-agent/storage';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { workerConfig, type ModelProvider } from '@yt-agent/config';
@@ -50,7 +52,11 @@ export class SessionRunService {
   private readonly logger = new Logger(SessionRunService.name);
   private readonly userLimit = workerConfig().max_active_chats_per_user;
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly storage: ObjectStorage,
+    private readonly sandboxes: SandboxCapacity,
+  ) {}
 
   /**
    * 运行一轮对话。重复投递的任务直接复用已保存的回复。
@@ -62,13 +68,13 @@ export class SessionRunService {
    * @throws 会话忙或用户名额已满时抛出 ChatCapacityBusy。模型或数据库出错时事务回滚。
    */
   async run(
-    task: TurnIds & { prompt: string; provider: ModelProvider },
+    task: TurnIds & { prompt: string; provider: ModelProvider; has_attachments?: boolean | undefined },
     onStart?: () => void,
     onPreview?: (update: string | ToolProgress) => void,
     cancellation?: AbortSignal,
   ): Promise<string | null> {
-    const { runPromptWithSession } = await import('@yt-agent/pi-adapter');
-    const { prompt, provider, ...ids } = task;
+    const { runPromptWithSession, referenceImages } = await import('@yt-agent/pi-adapter');
+    const { prompt, provider, has_attachments, ...ids } = task;
     const { session_id } = ids;
 
     const lease = new ChatLease(this.dataSource, session_id);
@@ -89,12 +95,15 @@ export class SessionRunService {
       const { result, savedCount } = await lease.whileActive(async (leaseSignal) => {
         const signal = cancellation ? AbortSignal.any([leaseSignal, cancellation]) : leaseSignal;
         signal.throwIfAborted();
-        const previous = await this.loadSnapshot(session_id, prepared).catch(rethrowPreparationError);
+        const previous = await this.loadSnapshot(session_id, prepared, signal).catch(rethrowPreparationError);
+        const attachments = has_attachments ? await this.loadAttachments(ids).catch(rethrowPreparationError) : [];
         signal.throwIfAborted();
         onStart?.();
         const savedCount = previous?.entries.length ?? 0;
         const logFirstDelta = this.createFirstDeltaLogger(ids);
         const result = await runPromptWithSession(prompt, {
+          sandbox: this.sandboxes.forUser(prepared),
+          attachments,
           previous,
           provider,
           signal,
@@ -104,6 +113,11 @@ export class SessionRunService {
           },
           onTool: (tool) => onPreview?.(tool),
         });
+        if (attachments.length) {
+          const entry = result.snapshot.entries.findLast((item) => item.id === result.user_entry_id);
+          if (!entry) throw new Error('缺少本轮图片对应的节点');
+          await referenceImages(entry, attachments);
+        }
         return { result, savedCount };
       });
 
@@ -153,6 +167,43 @@ export class SessionRunService {
     throw new ChatCapacityBusy();
   }
 
+  /** 通过消息或 Pi 节点定位同一会话的附件。历史图片按需读取，兼容尚未迁移的旧行。 */
+  private async loadAttachments({
+    session_id,
+    user_message_id,
+    entryId,
+    position,
+  }: {
+    session_id: string;
+    user_message_id?: string | undefined;
+    entryId?: string;
+    position?: number;
+  }) {
+    const files = await this.dataSource.query<
+      { name: string; mime_type: string; object_key: string | null; data: Buffer }[]
+    >(
+      `SELECT a.name,a.mime_type,a.object_key,a.data FROM agent.message_attachments a
+       JOIN agent.messages m ON m.id=a.message_id AND m.session_id=a.session_id
+       WHERE m.session_id=$1 AND m.role='user' AND
+         (m.id=$2 OR (m.pi_entry_id=$3 AND a.position=$4))
+       ORDER BY a.position`,
+      [session_id, user_message_id, entryId, position],
+    );
+    if (!files.length) throw new Error('未找到会话附件');
+    return Promise.all(
+      files.map(async (file) => ({
+        name: file.name,
+        mime_type: file.mime_type,
+        data: file.object_key
+          ? await this.storage.get(file.object_key).catch(() => {
+              // OSS 错误可能包含原始请求信息，不写入任务的失败原因。
+              throw new Error('读取附件失败，请稍后重试');
+            })
+          : file.data,
+      })),
+    );
+  }
+
   /**
    * 在占用用户名额前检查本轮是否已经提交，避免重试时重复调用模型。
    * @param tx 本轮事务。
@@ -172,18 +223,29 @@ export class SessionRunService {
    * @param session 已获得执行权的会话。
    * @returns 供 Pi 恢复上下文的快照。首轮尚无会话头时返回 undefined。
    */
-  private async loadSnapshot(session_id: string, session: StoredSession): Promise<PiSessionSnapshot | undefined> {
+  private async loadSnapshot(
+    session_id: string,
+    session: StoredSession,
+    signal: AbortSignal,
+  ): Promise<PiSessionSnapshot | undefined> {
     if (!session.pi_header) return undefined;
 
     const rows = await this.dataSource.query<{ payload: PiSessionSnapshot['entries'][number] }[]>(
       'SELECT payload FROM agent.session_entries WHERE session_id = $1 ORDER BY entry_seq',
       [session_id],
     );
-    return {
+    const snapshot = {
       header: session.pi_header,
       entries: rows.map((row) => row.payload),
       leaf_entry_id: session.leaf_entry_id,
     };
+    const { restoreImages } = await import('@yt-agent/pi-adapter');
+    await restoreImages(snapshot, async (entryId, position) => {
+      signal.throwIfAborted();
+      const files = await this.loadAttachments({ session_id, entryId, position });
+      return files[0]!;
+    });
+    return snapshot;
   }
 
   /**

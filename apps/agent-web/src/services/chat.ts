@@ -1,18 +1,27 @@
 import type { ToolProgress } from '@yt-agent/types';
 import { getSessionMessages, type SessionMessage } from './sessions';
 import { getJobStatus, openReplyStream } from './jobs';
+import { attachmentCards } from './attachments';
 import { isNotFound } from '@/utils/request';
 
 const terminalStates = new Set(['completed', 'cancelled', 'unknown']);
 
-export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & { key: string };
+export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & {
+  key: string;
+  attachments?: ReturnType<typeof attachmentCards>;
+};
 
 /**
  * 将数据库记录转换为聊天气泡。
  */
 export async function readMessages(id: string) {
   const rows = await getSessionMessages(id);
-  const messages = rows.map(({ id: key, role, content }) => ({ key, role, content }));
+  const messages = rows.map(({ id: key, role, content, attachments }) => ({
+    key,
+    role,
+    content,
+    attachments: attachmentCards(attachments ?? [], id, key),
+  }));
   return { messages, run: rows.at(-1)?.run };
 }
 

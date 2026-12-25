@@ -37,10 +37,15 @@ export function getJobStatus(session_id: string, job_id: string) {
  * @param provider 本轮选定的模型服务
  * @returns 包含任务 ID 的接口响应
  */
-export function submitPromptJob(session_id: string, prompt: string, provider: ModelProvider) {
+export function submitPromptJob(
+  session_id: string,
+  prompt: string,
+  provider: ModelProvider,
+  attachments: string[] = [],
+) {
   return request<ApiResponse<{ job_id: string }>>(runUrl(session_id), {
     method: 'POST',
-    data: { prompt, provider },
+    data: { prompt, provider, attachments: attachments.length ? attachments : undefined },
   });
 }
 

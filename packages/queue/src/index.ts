@@ -2,7 +2,7 @@ import type { ModelProvider, ToolProgress } from '@yt-agent/types';
 
 export type { ToolProgress };
 
-export { AGENT_RUN_QUEUE } from './queue-names.js';
+export { AGENT_RUN_QUEUE, ATTACHMENT_CLEANUP_QUEUE } from './queue-names.js';
 
 export const PING_JOB_NAME = 'ping';
 
@@ -19,6 +19,8 @@ export const DB_RETRY = { attempts: 4, backoff: { type: 'exponential', delay: 20
 
 export interface PromptJobData {
   prompt: string;
+  /** 附件保存在消息下，队列只传读取标记。 */
+  has_attachments?: boolean;
   /** 每轮入队时确定。旧任务沿用千问。 */
   provider?: ModelProvider;
   /** 任务所属的会话 ID。旧版独立任务可省略。 */

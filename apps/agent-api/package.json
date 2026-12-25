@@ -19,6 +19,7 @@
     "@yt-agent/constants": "workspace:*",
     "@yt-agent/database": "workspace:*",
     "@yt-agent/queue": "workspace:*",
+    "@yt-agent/storage": "workspace:*",
     "bullmq": "^5.81.6",
     "class-transformer": "^0.5.1",
     "ioredis": "5.11.1",

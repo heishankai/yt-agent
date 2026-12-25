@@ -85,6 +85,7 @@ test('新建聊天后沿当前会话提问，独立读取历史并校验归属',
     db.transaction(async (tx) => {
       await tx.delete(AgentMessage, { session_id });
       await tx.delete(AgentSession, [session_id, other_id]);
+      await tx.query('DELETE FROM agent.oss_deletions WHERE object_key=$1', ['test/' + session_id]);
     }),
   );
   const submit = t.mock.method(app.get(JobsService), 'submitPrompt', async () => ({ job_id: 'test-job' }));
@@ -130,6 +131,34 @@ test('新建聊天后沿当前会话提问，独立读取历史并校验归属',
       reply_message_id: job.reply_message_id,
     });
   }
+  const storage = app.get(require('@yt-agent/storage').ObjectStorage);
+  const data = Buffer.from('金额,100');
+  t.mock.method(storage, 'key', () => 'test/' + session_id);
+  t.mock.method(storage, 'upload', async () => ({ url: 'https://example.invalid/put', headers: {} }));
+  t.mock.method(storage, 'size', async () => data.length);
+  t.mock.method(storage, 'get', async () => data);
+  t.mock.method(storage, 'accessUrl', async () => 'https://example.invalid/get');
+  const prepare = await app.inject({
+    method: 'POST',
+    url: base + '/' + session_id + '/attachments',
+    payload: { files: [{ name: '运费.csv', size: data.length }] },
+  });
+  assert.equal(prepare.statusCode, 201);
+  const [attachment] = prepare.json().data;
+  const withFile = await app.inject({
+    method: 'POST',
+    url: base + '/' + session_id + '/runs',
+    payload: { prompt: '分析', attachments: [attachment.id] },
+  });
+  assert.equal(withFile.statusCode, 202);
+  const job = submit.mock.calls[2].arguments[0];
+  assert.equal(job.has_attachments, true);
+  assert.equal(job.attachments, undefined);
+  const filePath = '/messages/' + job.user_message_id + '/attachments/0';
+  const file = await app.inject({ method: 'GET', url: base + '/' + session_id + filePath });
+  assert.equal(file.statusCode, 302);
+  assert.equal(file.headers.location, 'https://example.invalid/get');
+  assert.equal((await app.inject({ method: 'GET', url: base + '/' + other_id + filePath })).statusCode, 404);
   const chats = await app.inject({ method: 'GET', url: base + '/chats' });
   assert.deepEqual(
     chats.json().data.filter((c) => c.session_id === session_id),

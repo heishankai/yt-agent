@@ -3,11 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "tsc-watch -p tsconfig.json --onSuccess \"node --env-file-if-exists=../../.env dist/main.js\"",
+    "dev": "tsc-watch -p tsconfig.json --onSuccess \"node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.worker dist/main.js\"",
     "build": "tsc -p tsconfig.json",
-    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "start": "node --env-file-if-exists=../../.env --env-file-if-exists=../../.env.worker dist/main.js",
     "test": "pnpm run build && node --env-file-if-exists=../../.env --test",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "migrate:attachments": "node --env-file-if-exists=../../.env dist/migrate-attachments.js"
   },
   "dependencies": {
     "@nestjs/bullmq": "^11.0.5",
@@ -18,6 +19,7 @@
     "@yt-agent/database": "workspace:*",
     "@yt-agent/pi-adapter": "workspace:*",
     "@yt-agent/queue": "workspace:*",
+    "@yt-agent/storage": "workspace:*",
     "bullmq": "^5.81.6",
     "ioredis": "5.11.1",
     "pg": "^8.23.1",

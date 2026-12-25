@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { AgentSession, AgentMessage } = require('@yt-agent/database');
 const { AppDataSource } = require('../dist/database/data-source.js');
+const { parseAttachments, matchesType, attachmentIds } = require('../dist/modules/sessions/attachments.js');
 const { SessionsService } = require('../dist/modules/sessions/sessions.service.js');
 
 test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默认值', async (t) => {
@@ -21,7 +22,15 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   await runner.startTransaction();
   const sessions = runner.manager.getRepository(AgentSession);
   const messages = runner.manager.getRepository(AgentMessage);
-  const service = new SessionsService(sessions, messages, { findRun: async () => undefined });
+  const data = Buffer.from('运费,123');
+  const storage = {
+    key: (_, session, id) => 'test/' + session + '/' + id,
+    upload: async () => ({ url: 'https://example.invalid/put', headers: {} }),
+    size: async () => data.length,
+    get: async () => data,
+    accessUrl: async () => 'https://example.invalid/get',
+  };
+  const service = new SessionsService(sessions, messages, { findRun: async () => undefined }, storage);
 
   const owner = { tenant_id: 'test-tenant', principal_id: 'test-user' };
   const created = await service.create(owner);
@@ -59,6 +68,19 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   assert.equal(history[0].session_id, created.id);
   assert.equal(history[0].role, 'user');
   assert.equal(history[0].content, '你好');
+
+  const [ticket] = await service.prepareUploads(created.id, owner, [{ name: '运费.csv', size: data.length }]);
+  const other = await service.create(owner);
+  await assert.rejects(service.saveUserMessage(other.id, owner, '分析', [ticket.id]), { status: 400 });
+  const question = await service.saveUserMessage(created.id, owner, '分析', [ticket.id]);
+  await assert.rejects(service.saveUserMessage(created.id, owner, '重复使用', [ticket.id]), { status: 400 });
+  const row = (await service.listMessages(created.id, owner)).find((item) => item.id === question.id);
+  assert.deepEqual(row.attachments, [{ name: '运费.csv', mime_type: 'text/plain', size: data.length }]);
+  assert.deepEqual(await service.attachment(created.id, question.id, 0, owner), { url: 'https://example.invalid/get' });
+  await assert.rejects(service.attachment(created.id, question.id, 0, { ...owner, principal_id: 'other' }), {
+    status: 404,
+  });
+  await assert.rejects(service.attachment(created.id, message.id, 0, owner), { status: 404 });
 });
 
 test('排队、延迟、执行和重试中的聊天不可删除，失败后可删除', async (t) => {
@@ -111,4 +133,31 @@ test('排队、延迟、执行和重试中的聊天不可删除，失败后可�
     { status: 404 },
   );
   assert.equal(await queue.getJobState(job_id), 'failed');
+});
+
+test('按原始字节累计附件大小，图片和文本分别提示超限原因', () => {
+  const files = Array(5).fill({ name: '截图.png', size: 10 * 1024 * 1024 });
+  const text = { name: '说明.txt', size: 1 };
+  assert.equal(parseAttachments(files).length, 5);
+  assert.throws(() => parseAttachments([...files, text]), /附件合计不能超过 50 MB/);
+  const csv = { name: '清单.csv', size: 128 * 1024 };
+  assert.equal(parseAttachments([csv]).length, 1);
+  assert.throws(() => parseAttachments([csv, text]), /文本附件合计不能超过 128 KB/);
+});
+
+test('拒绝不支持的格式、伪造内容和重复附件 ID', () => {
+  const file = { name: 'a.txt', size: 1 };
+  for (const files of [
+    Array(9).fill(file),
+    [{ ...file, name: 'fake.exe' }],
+    [{ ...file, size: 0 }],
+    [{ name: 'a.txt', data: 'YQ==' }],
+  ]) {
+    assert.throws(() => parseAttachments(files), { status: 400 });
+  }
+  assert.equal(matchesType(Buffer.from('fake'), 'image/png'), false);
+  assert.equal(matchesType(Buffer.from([0xff]), 'text/plain'), false);
+  assert.equal(matchesType(Buffer.from([0]), 'text/plain'), false);
+  const id = require('node:crypto').randomUUID();
+  for (const ids of [[id, id], [file], ['bogus']]) assert.throws(() => attachmentIds(ids), { status: 400 });
 });

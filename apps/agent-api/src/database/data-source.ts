@@ -9,6 +9,8 @@ import {
   LinearChatSessions1797296400000,
   ChatRunLease1797350677000,
   TokenUsage1798100000000,
+  MessageAttachments1798200000000,
+  OssAttachments1798210000000,
 } from '@yt-agent/database';
 import { databaseOptions } from './options';
 
@@ -26,5 +28,7 @@ export const AppDataSource = new DataSource({
     LinearChatSessions1797296400000,
     ChatRunLease1797350677000,
     TokenUsage1798100000000,
+    MessageAttachments1798200000000,
+    OssAttachments1798210000000,
   ],
 });

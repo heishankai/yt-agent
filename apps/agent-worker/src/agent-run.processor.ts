@@ -98,7 +98,7 @@ export class AgentRunProcessor extends WorkerHost {
     let text: string | null;
     try {
       text = await this.sessionRuns.run(
-        { session_id, reply_message_id, user_message_id, prompt, provider },
+        { session_id, reply_message_id, user_message_id, prompt, provider, has_attachments: job.data.has_attachments },
         trace.start,
         stream?.write,
         signal,

@@ -1,7 +1,9 @@
+import type { TurnSandbox } from '../sandbox/fc.js';
+import { sandboxTools } from '../sandbox/tools.js';
 import { currentTimeTool } from './current-time.js';
 
-/** 新增业务工具时，在这里导入并加入注册列表。 */
-export const customTools = [currentTimeTool];
-
-/** 仅启用已注册的业务工具，避免默认开放 Pi 的文件和终端操作。 */
-export const activeToolNames = customTools.map(({ name }) => name);
+/** 显式白名单，沙箱未配置时不注册任何文件及命令工具。 */
+export function sessionTools(sandbox?: TurnSandbox) {
+  const customTools = [currentTimeTool, ...(sandbox ? sandboxTools(sandbox) : [])];
+  return { customTools, tools: customTools.map(({ name }) => name) };
+}
