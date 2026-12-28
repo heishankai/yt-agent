@@ -1,18 +1,15 @@
 import { loadSkills, stripFrontmatter, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { Sandbox } from 'e2b';
-import { existsSync, openAsBlob, readdirSync } from 'node:fs';
+import { lstatSync, openAsBlob, readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { sandboxCwd, writeFile } from './sandbox/inputs.js';
 
 export const skillRoot = sandboxCwd + '/skills/';
 
-// 只索引随 Worker 发布的普通文件。模型给出的路径永远不用于打开本机文件。
-function catalog() {
-  // 工作区使用稳定的源目录，避免开发热更新清空 dist 时读不到资源。独立部署使用构建副本。
-  const sourceDir = new URL('../skills/', import.meta.url);
-  const root = fileURLToPath(existsSync(sourceDir) ? sourceDir : new URL('./skills/', import.meta.url));
+// 只索引 Worker 明确指定的目录，模型提供的路径只能查表。
+function loadCatalog(root: string) {
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
   const skillPaths: string[] = [];
   const files = new Map<string, string>();
   for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
@@ -25,6 +22,7 @@ function catalog() {
     files.set(skillRoot + path, source);
   }
   const { skills, diagnostics } = loadSkills({ cwd: root, agentDir: root, skillPaths, includeDefaults: false });
+  if (!skills.length) return;
   const entries = skills.map((skill) => {
     const baseDir = skillRoot + skill.name;
     const filePath = baseDir + '/SKILL.md';
@@ -34,13 +32,24 @@ function catalog() {
   return { files, resources: { skills: entries, diagnostics } };
 }
 
-let builtins: ReturnType<typeof catalog> | undefined;
+type SkillCatalog = ReturnType<typeof loadCatalog>;
+let cached: { root: string; catalog: SkillCatalog } | undefined;
 
 /** 技能清单进程内共享。激活记录与文件副本仅属于本轮对话。 */
 export class TurnSkills {
   private readonly active = new Map<string, Promise<void> | undefined>();
-  private readonly catalog = (builtins ??= catalog());
-  readonly resources = this.catalog.resources;
+
+  static create(root?: string) {
+    if (!root) return;
+    if (cached?.root !== root) cached = { root, catalog: loadCatalog(root) };
+    return cached.catalog && new TurnSkills(cached.catalog);
+  }
+
+  private constructor(private readonly catalog: NonNullable<SkillCatalog>) {}
+
+  get resources() {
+    return this.catalog.resources;
+  }
 
   // Pi 的默认 /skill: 展开会在本机直接打开 filePath，虚拟路径须在 input 阶段处理。
   readonly extension: ExtensionFactory = (pi) => {

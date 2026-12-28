@@ -20,12 +20,13 @@ import { sandboxCwd as cwd, type TurnSandbox } from './fc.js';
 
 /** 工具只读写沙箱里的小型文本文件。大文件交给沙箱内的程序处理。 */
 function fileOperations(turn: TurnSandbox, signal?: AbortSignal) {
+  const { skills } = turn;
   // Pi 把 ~ 展开为宿主机的 home，传给 SDK 之前映射回远端用户目录。
   const home = homedir();
   const remote = (path: string) =>
     path === home || path.startsWith(home + '/') ? cwd + path.slice(home.length) : path;
   const writable = (path: string) => {
-    if (remote(path).startsWith(skillRoot)) throw new ToolError('内置技能只读');
+    if (skills && remote(path).startsWith(skillRoot)) throw new ToolError('技能文件只读');
     return turn.get(signal);
   };
   const safe = async <T>(request: () => Promise<T>) => {
@@ -41,14 +42,14 @@ function fileOperations(turn: TurnSandbox, signal?: AbortSignal) {
   const options = signal ? { signal } : {};
   return {
     async access(path: string) {
-      if (remote(path).startsWith(skillRoot)) return;
+      if (skills && remote(path).startsWith(skillRoot)) return;
       const sandbox = await turn.get(signal);
       if (!(await safe(() => retryTransfer(() => sandbox.files.exists(remote(path), options), signal)))) {
         throw Object.assign(new Error('文件不存在'), { code: 'ENOENT' });
       }
     },
     async readFile(path: string) {
-      if (remote(path).startsWith(skillRoot)) return turn.skills.read(remote(path));
+      if (skills && remote(path).startsWith(skillRoot)) return skills.read(remote(path));
       const sandbox = await turn.get(signal);
       return safe(() =>
         retryTransfer(async () => {
@@ -84,7 +85,7 @@ function bashOperations(turn: TurnSandbox): BashOperations {
       const seconds = Math.min(timeout ?? 60, 120);
       if (seconds <= 0) throw new ToolError('超时时间须大于零');
       const sandbox = await turn.get(signal);
-      await turn.skills.sync(sandbox, signal);
+      if (turn.skills) await turn.skills.sync(sandbox, signal);
       signal?.throwIfAborted();
       const deadline = AbortSignal.timeout(Math.ceil(seconds * 1000));
       const overflow = new AbortController();
@@ -171,7 +172,7 @@ export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
     remote(
       '读取文件',
       (signal) => createReadToolDefinition(cwd, { operations: fileOperations(turn, signal) }),
-      '读取内置技能说明或沙箱内不超过 1 MiB 的文本文件，可用 offset 和 limit 分段。',
+      `读取${turn.skills ? '技能说明或' : ''}沙箱内不超过 1 MiB 的文本文件，可用 offset 和 limit 分段。`,
     ),
     remote('写入文件', (signal) => createWriteToolDefinition(cwd, { operations: fileOperations(turn, signal) })),
     remote('编辑文件', (signal) => createEditToolDefinition(cwd, { operations: fileOperations(turn, signal) })),

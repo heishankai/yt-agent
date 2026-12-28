@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
@@ -10,7 +14,7 @@ process.env.BASE_URL = 'http://127.0.0.1:1/v1';
 process.env.MODAL = 'offline';
 process.env.API_KEY = 'host-secret';
 
-function fixture(t) {
+function fixture(t, skillsDir) {
   const files = new Map();
   const box = {
     files: {
@@ -31,7 +35,7 @@ function fixture(t) {
     kill: t.mock.fn(async () => true),
   };
   const create = t.mock.method(Sandbox, 'create', async () => box);
-  const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' });
+  const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key', PI_SKILLS_DIR: skillsDir });
   const sandbox = { config };
   const controller = new AbortController();
   const run = (fn, attachments = []) =>
@@ -47,6 +51,8 @@ test('普通聊天不创建实例，工具仅开放时间和四个远程操作',
   const { run, create } = fixture(t);
   await run(async (call, session) => {
     assert.deepEqual(session.getActiveToolNames().sort(), ['bash', 'edit', 'get_current_time', 'read', 'write']);
+    assert.doesNotMatch(session.systemPrompt, /freight-summary|SKILL\.md|<available_skills>/);
+    assert.doesNotMatch(session.getToolDefinition('read').description, /技能/);
     await call('get_current_time', {});
   });
   assert.equal(create.mock.callCount(), 0);
@@ -470,12 +476,28 @@ test('退避期间取消不会继续访问文件', async (t) => {
   assert.equal(operation.mock.callCount(), 1);
 });
 
+test('技能目录为空或不存在时，聊天和沙箱工具仍可使用', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'yt-skills-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const dir of [root, join(root, 'missing')]) {
+    await t.test(dir === root ? '空目录' : '目录不存在', async (t) => {
+      const { run, files } = fixture(t, dir);
+      await run(async (call, session) => {
+        assert.doesNotMatch(session.systemPrompt, /freight-summary|SKILL\.md|<available_skills>/);
+        assert.equal((await call('bash', { command: 'pwd' })).content[0].text, 'pwd');
+        assert.equal(files.size, 0);
+      });
+    });
+  }
+});
+
+const skillsDir = fileURLToPath(new URL('./fixtures/skills/', import.meta.url));
 const skill = '/home/user/skills/freight-summary';
 const manifest = skill + '/SKILL.md';
 const script = skill + '/scripts/summary.py';
 
 test('Pi 只展示技能索引，分段读取说明、参考资料和拒绝越权都不创建实例', async (t) => {
-  const { run, create } = fixture(t);
+  const { run, create } = fixture(t, skillsDir);
   await run(async (call, session) => {
     assert.ok(session.systemPrompt.includes(manifest));
     assert.doesNotMatch(session.systemPrompt, /scripts\/summary.py|pi-adapter\/skills/);
@@ -492,7 +514,7 @@ test('Pi 只展示技能索引，分段读取说明、参考资料和拒绝越�
 });
 
 test('技能仅在本轮首次执行时同步脚本与模板，并行命令共用一份资源', async (t) => {
-  const { run, box, files, create } = fixture(t);
+  const { run, box, files, create } = fixture(t, skillsDir);
   const writes = t.mock.method(box.files, 'write');
   await run(async (call) => {
     await call('bash', { command: 'pwd' });
@@ -512,7 +534,7 @@ test('技能仅在本轮首次执行时同步脚本与模板，并行命令共�
 });
 
 test('技能资源上传失败时不执行命令，不返回底层凭据，允许下次调用重试', async (t) => {
-  const { run, box } = fixture(t);
+  const { run, box } = fixture(t, skillsDir);
   const execute = t.mock.method(box.commands, 'run');
   const upload = t.mock.method(box.files, 'write');
   upload.mock.mockImplementationOnce(async () => {
@@ -528,7 +550,7 @@ test('技能资源上传失败时不执行命令，不返回底层凭据，允�
 });
 
 test('显式 /skill 命令经 Pi 输入扩展加载正文，保留用户指令与附件，直接调用 bash 也能使用脚本', async (t) => {
-  const { sandbox, files, box } = fixture(t);
+  const { sandbox, files, box } = fixture(t, skillsDir);
   const requests = await scriptedModel(t, { name: 'bash', args: { command: 'python3 ' + script + ' inputs/1.csv' } });
   const attachments = [{ name: '明细.csv', mime_type: 'text/csv', data: Buffer.from('省份,运费\n江苏,10') }];
   await runPromptWithSession('/skill:freight-summary\n请按省份分析', { provider: 'qwen', sandbox, attachments });
@@ -542,7 +564,7 @@ test('显式 /skill 命令经 Pi 输入扩展加载正文，保留用户指令�
 });
 
 test('普通提问通过 Pi 的 read 按需加载技能，读到正文前不启动沙箱', async (t) => {
-  const { sandbox, create } = fixture(t);
+  const { sandbox, create } = fixture(t, skillsDir);
   const requests = await scriptedModel(t, { name: 'read', args: { path: manifest } });
   await runPromptWithSession('按省份统计物流订单的运费', { provider: 'qwen', sandbox });
   const first = JSON.stringify(requests[0].messages);
@@ -553,12 +575,22 @@ test('普通提问通过 Pi 的 read 按需加载技能，读到正文前不启�
 });
 
 test('仅发技能命令与附件时，文件名中的联网关键词不会触发检索', async (t) => {
-  const { sandbox, create } = fixture(t);
+  const { sandbox, create } = fixture(t, skillsDir);
   const requests = await scriptedModel(t);
   const attachments = [{ name: '最新订单.csv', mime_type: 'text/csv', data: Buffer.from('省份,运费\n江苏,10') }];
   await runPromptWithSession('/skill:freight-summary', { provider: 'qwen', sandbox, attachments });
   const messages = JSON.stringify(requests[0].messages);
   assert.match(messages, /最新订单.csv/);
   assert.match(messages, /本轮只用本地工具/);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('测试技能仅在指定目录的会话生效，不会泄漏到默认会话', async (t) => {
+  const { run, create } = fixture(t, skillsDir);
+  await run(async (_, session) => assert.ok(session.systemPrompt.includes(manifest)));
+  const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' });
+  const requests = await scriptedModel(t);
+  await runPromptWithSession('你好', { provider: 'qwen', sandbox: { config } });
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /freight-summary|SKILL\.md|<available_skills>/);
   assert.equal(create.mock.callCount(), 0);
 });

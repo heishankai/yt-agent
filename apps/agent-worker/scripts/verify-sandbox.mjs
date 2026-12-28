@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { withPiSession } from '@yt-agent/pi-adapter';
 import { sandboxConfig } from '@yt-agent/config';
 
@@ -7,6 +8,9 @@ const config = sandboxConfig();
 if (!config) throw new Error('请先配置 FC_SANDBOX_API_KEY');
 
 const skills = process.argv.includes('--skills');
+if (skills) {
+  config.skills_dir = fileURLToPath(new URL('../../../packages/pi-adapter/test/fixtures/skills/', import.meta.url));
+}
 const csvData = skills ? '省份,运费\n江苏,10.01\n浙江,15\n江苏,10\n' : '运费\n100\n150\n';
 const attachments = [{ name: '运费.csv', mime_type: 'text/csv', data: Buffer.from(csvData) }];
 const outputs = new Map();

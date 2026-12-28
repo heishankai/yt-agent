@@ -90,15 +90,16 @@ export async function createPiSession(
   }
 
   const settingsManager = SettingsManager.create(cwd, agentDir);
+  const skills = sandbox?.skills;
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
     settingsManager,
     noSkills: true,
-    skillsOverride: (empty) => sandbox?.skills.resources ?? empty,
+    skillsOverride: (empty) => skills?.resources ?? empty,
     systemPromptOverride: () => systemPrompt(sandbox),
     extensionFactories: [
-      ...(sandbox ? [sandbox.skills.extension] : []),
+      ...(skills ? [skills.extension] : []),
       webSearchExtension(onTool, sandbox, !!config?.web_search),
     ],
   });

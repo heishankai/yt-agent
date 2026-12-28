@@ -1,6 +1,7 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+  - 'infrastructure/*'
 allowBuilds:
   core-js: false
   core-js-pure: false

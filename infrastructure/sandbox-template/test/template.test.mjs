@@ -28,7 +28,7 @@ test('从指定版本的私有镜像构建，不更新同名模板', async (t) =
     assert.deepEqual(requests, ['PATCH']);
     return { status: 'ready', logEntries: ['offline-token offline-key https://example.org/signed'] };
   });
-  await import('../sandbox-template/template.mjs');
+  await import('../template.mjs');
   assert.deepEqual(requests, ['PATCH', 'GET']);
   assert.ok(logs.mock.calls.some(({ arguments: [line] }) => line === '*** *** [URL]'));
   const [source, alias, options] = build.mock.calls[0].arguments;
@@ -37,7 +37,7 @@ test('从指定版本的私有镜像构建，不更新同名模板', async (t) =
   assert.equal(source.registryConfig.username, 'example');
   assert.ok(!JSON.stringify(options).includes('offline-token'));
   exists.mock.mockImplementation(async () => true);
-  await assert.rejects(import('../sandbox-template/template.mjs?duplicate'), /模板已存在/);
+  await assert.rejects(import('../template.mjs?duplicate'), /模板已存在/);
   assert.equal(build.mock.callCount(), 1);
 });
 
@@ -62,7 +62,7 @@ test('测速逐个销毁独立实例，验收失败时仍清理并停止', async
       kill: async () => events.push('kill'),
     };
   });
-  await assert.rejects(import('../sandbox-template/benchmark.mjs'), /验收失败/);
+  await assert.rejects(import('../benchmark.mjs'), /验收失败/);
   assert.deepEqual(events, ['create', 'kill', 'create', 'kill']);
 });
 
@@ -88,17 +88,14 @@ test('恢复查询只读，短暂断线后仍跟踪同一次构建，无需仓�
     if (++attempts === 1) throw new TypeError('fetch failed');
     return { status: 'ready', logEntries: ['ghp_example offline-key'] };
   });
-  await import('../sandbox-template/template.mjs?resume');
+  await import('../template.mjs?resume');
   assert.equal(attempts, 2);
   assert.ok(logs.mock.calls.some(({ arguments: [line] }) => line === '*** ***'));
   query.mock.mockImplementation(async () => {
     throw new Error('offline-key');
   });
-  await assert.rejects(
-    import('../sandbox-template/template.mjs?unknown'),
-    /状态未知（\*\*\*）.*--watch test-v3 build-id/,
-  );
+  await assert.rejects(import('../template.mjs?unknown'), /状态未知（\*\*\*）.*--watch test-v3 build-id/);
   query.mock.mockImplementation(async () => ({ status: 'error', reason: { message: 'timeout' }, logEntries: [] }));
-  await assert.rejects(import('../sandbox-template/template.mjs?timeout'), /FC 构建失败：timeout/);
+  await assert.rejects(import('../template.mjs?timeout'), /FC 构建失败：timeout/);
   assert.equal(create.mock.callCount(), 0);
 });

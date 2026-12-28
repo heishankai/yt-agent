@@ -104,6 +104,9 @@ test('FC 仅使用专用凭证，限制域名并校验并发上限', () => {
     domain: 'cn-hangzhou.e2b.fc.aliyuncs.com',
     template: 'code-interpreter-v1',
   });
+  assert.deepEqual(sandboxConfig({ ...env, PI_SKILLS_DIR: ' ' }), sandboxConfig(env));
+  assert.equal(sandboxConfig({ ...env, PI_SKILLS_DIR: __dirname }).skills_dir, __dirname);
+  assert.throws(() => sandboxConfig({ ...env, PI_SKILLS_DIR: '../skills' }), /PI_SKILLS_DIR/);
   assert.throws(() => sandboxConfig({ ...env, FC_SANDBOX_REGION: 'host.example/' }), /REGION/);
   assert.deepEqual(sandboxConfig({ ...env, FC_SANDBOX_CONCURRENCY: '2' }), sandboxConfig(env));
   assert.throws(() => sandboxConfig({ ...env, E2B_SANDBOX_URL: 'http://localhost' }), /SANDBOX_URL/);

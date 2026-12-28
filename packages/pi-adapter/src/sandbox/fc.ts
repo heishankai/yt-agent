@@ -22,7 +22,7 @@ export class TurnSandbox {
   // 仅在本轮共享，下一条用户消息可重新检索。
   searched = false;
   generating = false;
-  readonly skills = new TurnSkills();
+  readonly skills: TurnSkills | undefined;
   readonly verifier = new SourceVerifier();
   readonly searchUrls = new Set<string>();
   readonly reports: string[] = [];
@@ -34,7 +34,9 @@ export class TurnSandbox {
   constructor(
     private readonly options: SandboxOptions,
     private readonly inputs: InputFile[] = [],
-  ) {}
+  ) {
+    this.skills = TurnSkills.create(options.config.skills_dir);
+  }
 
   get history() {
     return this.options.history ?? [];

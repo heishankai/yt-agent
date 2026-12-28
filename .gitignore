@@ -11,4 +11,4 @@ playwright-report/
 .env
 .env.*
 !.env.example
-/packages/pi-adapter/sandbox-template/office.tar.gz
+/infrastructure/sandbox-template/office.tar.gz

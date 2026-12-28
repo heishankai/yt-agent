@@ -1,0 +1,12 @@
+{
+  "name": "@yt-agent/sandbox-template",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@yt-agent/config": "workspace:*",
+    "e2b": "2.31.0"
+  }
+}

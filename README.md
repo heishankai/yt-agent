@@ -52,23 +52,23 @@ pnpm --filter @yt-agent/agent-worker migrate:attachments
 
 ### Pi Skills
 
-配置 FC 后可随消息上传订单 CSV（UTF-8，含「省份」「运费」两列），询问「按省份统计订单数、总运费和平均运费，提供 CSV 下载」。Pi 会向模型列出可用技能，由模型按需读取。也可在消息开头指定技能，示例为 `/skill:freight-summary 按省份汇总并提供下载`。
+默认不加载技能。未配置技能时，聊天、文件处理和 FC 工具照常可用，模型不会收到技能清单或使用说明。
 
-- 内置技能位于 `packages/pi-adapter/skills/<name>/SKILL.md`，使用 Pi 的 `name`、`description` 和可选的 `disable-model-invocation: true`（仅手动调用）。名称与目录一致，例如 `freight-summary`。只发布已审查的技能，工具权限由服务端白名单决定。
-- Pi 的 `read` 通过 `/home/user/skills/<name>/` 读取说明与 `references/` 参考资料，不创建沙箱。显式命令通过 Pi 输入扩展从同一份清单加载。新一轮需重新读取或指定技能。
-- 读取技能说明后，下一次 `bash` 执行前按需同步该技能的 `scripts/` 与 `assets/` 到同名沙箱目录。仅使用普通文件，文件名使用字母、汉字、数字、连字符、下划线和扩展名。脚本只在 FC 执行，成品仍由 `publish_file` 交付。
-- 新增技能后重新构建并重启 Worker。普通测试使用模拟模型和沙箱。手动执行 `node --env-file=.env --env-file=.env.worker apps/agent-worker/scripts/verify-sandbox.mjs --skills` 会创建一个计费实例，使用模拟 CSV 验证真实工具链，结果只回读到内存。
+- 需要启用时，在已配置 FC 的 Worker 上将 `PI_SKILLS_DIR` 设为已审核技能目录的绝对路径，例如项目根目录下的 `skills/`。目录内容单独部署，变更后重启 Worker。留空、目录不存在或没有技能时均不启用。
+- 每个技能使用 `<name>/SKILL.md`，其中 `name` 与目录名一致，`description` 说明适用场景。Pi 按需加载技能，也支持以 `/skill:<name>` 开头的消息。设置 `disable-model-invocation: true` 可限制为手动调用。
+- `read` 从已登记的技能目录读取说明和 `references/` 资料，无需创建实例。激活技能后，首次执行 `bash` 前将该技能的 `scripts/` 和 `assets/` 同步到 FC 的 `/home/user/skills/<name>/`。脚本在沙箱执行，成品由 `publish_file` 交付。
+- 运费示例仅保存在 `packages/pi-adapter/test/fixtures/skills/`。常规测试使用模拟沙箱。手动执行 `node --env-file=.env --env-file=.env.worker apps/agent-worker/scripts/verify-sandbox.mjs --skills` 会单独加载示例并创建一个计费实例，验证结果只回读到内存。
 
 ### 沙箱模板与办公环境
 
-`packages/pi-adapter/sandbox-template` 负责构建、发布和验证沙箱模板。`packages/pi-adapter/src/sandbox` 负责在对话中创建和销毁沙箱实例、执行工具及交付文件。
+`infrastructure/sandbox-template` 负责构建、发布和验证沙箱模板。`packages/pi-adapter/src/sandbox` 负责在对话中创建和销毁沙箱实例、执行工具及交付文件。
 
 v3 使用多阶段构建。从杭州 `code-interpreter-v1:v0.0.52` 选取数据分析和绘图库，与离线办公包一起装入 Python 3.13 Slim。两个基础镜像都用摘要锁定。首次构建仍要下载完整的杭州解释器，推送到 GHCR 的只有精简后的运行环境。项目源码、用户文件和仓库凭据不进入镜像。
 
 沙箱通过 Pi 的 Bash 工具调用 Python，适用于 Office、PDF、中文图表和常规数据分析。精简版不包含完整代码解释器的 Jupyter、Node.js、OpenCV、SciPy 等工具。请在项目根目录执行。
 
 ```sh
-template_dir=packages/pi-adapter/sandbox-template
+template_dir=infrastructure/sandbox-template
 bash "$template_dir/build.sh"
 docker buildx build --platform linux/amd64 --network none --provenance=false --load -t yt-agent-office-v3:local "$template_dir"
 docker run --rm -i --platform linux/amd64 --network none --user user -e HOME=/home/user --entrypoint python3 yt-agent-office-v3:local - < "$template_dir/verify.py"

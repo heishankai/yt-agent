@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { ChatModel, ModelProvider } from '@yt-agent/types';
 export type { ModelProvider };
 
@@ -140,8 +141,12 @@ export function sandboxConfig(env: Env = process.env) {
   if (!/^[a-z]+(-[a-z0-9]+)+$/.test(region)) throw new Error('FC_SANDBOX_REGION 必须是阿里云地域 ID');
   if (env.E2B_SANDBOX_URL) throw new Error('FC 云沙箱不允许覆盖 E2B_SANDBOX_URL');
 
+  const skills_dir = env.PI_SKILLS_DIR?.trim();
+  if (skills_dir && !isAbsolute(skills_dir)) throw new Error('PI_SKILLS_DIR 必须是绝对路径');
+
   return {
     api_key,
+    ...(skills_dir && { skills_dir }),
     domain: `${region}.e2b.fc.aliyuncs.com`,
     ...(env.FC_SANDBOX_OFFICE_BUNDLE && { office_bundle: env.FC_SANDBOX_OFFICE_BUNDLE }),
     template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
