@@ -34,6 +34,20 @@ async function controlledModel() {
     res.on('close', () => {
       if (!res.writableEnded) disconnected.add(prompt);
     });
+    if (prompt.startsWith('并发沙箱-')) {
+      const first = messages.at(-1).role === 'user';
+      const call = {
+        index: 0,
+        id: 'run',
+        type: 'function',
+        function: { name: 'bash', arguments: '{"command":"pwd"}' },
+      };
+      const delta = { role: 'assistant', ...(first ? { tool_calls: [call] } : { content: '执行完成' }) };
+      const choices = [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }];
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.end('data: ' + JSON.stringify({ choices }) + '\n\ndata: [DONE]\n\n');
+      return;
+    }
     if (prompt === '中途停止') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       const delta = { role: 'assistant', content: '第一段' };
@@ -82,7 +96,6 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     process.env.REDIS_PORT = docker('port', redis, '6379/tcp').split(':').at(-1);
     process.env.DEV_TENANT_ID = tenant;
     process.env.FC_SANDBOX_API_KEY = 'offline';
-    process.env.FC_SANDBOX_CONCURRENCY = '2';
     model = await controlledModel();
     Object.assign(process.env, { BASE_URL: model.url, API_KEY: 'test', MODAL: 'local-test', OPENAI_API_KEY: '' });
 
@@ -135,33 +148,6 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     assert.equal(await status('停止测试', queuedChat, queuedJob), 'cancelled');
 
     const first = await startWorker();
-    await t.test('沙箱跨进程共享总量与每人限额，过期后的迟到释放不会误删新名额', async () => {
-      const { SandboxCapacity } = workerRequire('./dist/sandbox-capacity.js');
-      const one = workers[0].get(SandboxCapacity);
-      const two = new SandboxCapacity();
-      const user = (tenant_id, principal_id) => ({ tenant_id, principal_id });
-      try {
-        const a = one.forUser(user('a', '1'));
-        const b = two.forUser(user('a', '1'));
-        const c = two.forUser(user('b', '1'));
-        const d = one.forUser(user('a', '2'));
-        const firstRelease = await a.acquire(5000);
-        assert.equal(await b.acquire(5000), undefined);
-        const secondRelease = await c.acquire(5000);
-        assert.equal(await d.acquire(5000), undefined);
-        await firstRelease();
-        const stale = await b.acquire(1);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        assert.equal(await c.acquire(5000), undefined);
-        const latest = await a.acquire(5000);
-        await stale();
-        assert.equal(await b.acquire(5000), undefined);
-        await latest();
-        await secondRelease();
-      } finally {
-        two.onModuleDestroy();
-      }
-    });
     await t.test(`${instances} 个 Worker 同时等待 ${total} 个模型请求，数据库连接均已归还`, async (t) => {
       assert.equal(first.concurrency, 100);
       for (let i = 1; i < instances; i++) await startWorker();
@@ -222,6 +208,52 @@ test('Worker 并发、跨实例用户限额和同一聊天串行续聊', { timeo
     first.concurrency = 4;
     const second = await startWorker();
     second.concurrency = 4;
+
+    await t.test('同一用户三个会话和另外两位用户按需创建五个独立沙箱，执行结束各自销毁', async (t) => {
+      const adapterRequire = createRequire(resolve(__dirname, '../packages/pi-adapter/package.json'));
+      const { Sandbox } = adapterRequire('e2b');
+      const { promise, resolve: finish } = Promise.withResolvers();
+      const running = new Set();
+      const killed = [];
+      const create = t.mock.method(Sandbox, 'create', async () => {
+        const id = randomUUID();
+        return {
+          commands: {
+            async run(command, options) {
+              running.add(id);
+              await promise;
+              options.onStdout(id);
+              return { exitCode: 0 };
+            },
+          },
+          async kill() {
+            killed.push(id);
+            return true;
+          },
+        };
+      });
+      const jobs = [];
+      try {
+        for (const owner of ['甲', '甲', '甲', '乙', '丙']) {
+          const chat = await createChat(owner);
+          const prompt = '并发沙箱-' + jobs.length;
+          jobs.push({ owner, chat, prompt, id: await send(owner, chat, prompt) });
+        }
+        await waitFor(() => running.size === jobs.length, '五个沙箱都应在第一个任务结束前进入执行');
+        assert.equal(killed.length, 0);
+      } finally {
+        finish();
+      }
+      const outputs = new Set();
+      for (const { owner, chat, prompt, id } of jobs) {
+        await waitFor(async () => (await status(owner, chat, id)) === 'completed', '沙箱任务应已完成');
+        outputs.add(model.histories.get(prompt).at(-1).content);
+      }
+      assert.equal(create.mock.callCount(), jobs.length);
+      assert.deepEqual(outputs, running);
+      assert.equal(killed.length, jobs.length);
+      assert.deepEqual(new Set(killed), running);
+    });
 
     await t.test('停止会断开模型请求、保留已生成的正文、释放执行权并允许继续提问', async () => {
       assert.equal(model.histories.has('排队时停止'), false);

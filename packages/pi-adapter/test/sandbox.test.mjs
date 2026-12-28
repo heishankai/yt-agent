@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -30,31 +31,29 @@ function fixture(t) {
     kill: t.mock.fn(async () => true),
   };
   const create = t.mock.method(Sandbox, 'create', async () => box);
-  const release = t.mock.fn(async () => {});
   const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' });
-  const sandbox = { config, acquire: t.mock.fn(async () => release) };
+  const sandbox = { config };
   const controller = new AbortController();
-  const run = (fn) =>
-    withPiSession({ provider: 'qwen', sandbox, signal: controller.signal }, async (session) => {
+  const run = (fn, attachments = []) =>
+    withPiSession({ provider: 'qwen', attachments, sandbox, signal: controller.signal }, async (session) => {
       const call = (name, args) =>
         session.getToolDefinition(name).execute('test', args, controller.signal, undefined, { cwd: '/host' });
       return fn(call, session);
     });
-  return { box, create, files, release, run, sandbox, controller };
+  return { box, create, files, run, sandbox, controller };
 }
 
-test('普通聊天不申请名额，工具仅开放时间和四个远程操作', async (t) => {
-  const { run, create, sandbox } = fixture(t);
+test('普通聊天不创建实例，工具仅开放时间和四个远程操作', async (t) => {
+  const { run, create } = fixture(t);
   await run(async (call, session) => {
     assert.deepEqual(session.getActiveToolNames().sort(), ['bash', 'edit', 'get_current_time', 'read', 'write']);
     await call('get_current_time', {});
   });
-  assert.equal(sandbox.acquire.mock.callCount(), 0);
   assert.equal(create.mock.callCount(), 0);
 });
 
 test('并行调用共享一个禁止出网的杭州沙箱，Pi 负责文件编辑和命令结果', async (t) => {
-  const { run, create, box, files, release } = fixture(t);
+  const { run, create, box, files } = fixture(t);
   await run(async (call) => {
     const path = 'data/a.txt';
     const [cmd] = await Promise.all([
@@ -84,11 +83,10 @@ test('并行调用共享一个禁止出网的杭州沙箱，Pi 负责文件编�
   assert.equal(opts.envs, undefined);
   assert.equal(opts.timeoutMs, 300_000);
   assert.equal(box.kill.mock.callCount(), 1);
-  assert.equal(release.mock.callCount(), 1);
 });
 
 test('创建失败不回落本地，不泄漏密钥，同轮不重复申请', async (t) => {
-  const { run, create, release } = fixture(t);
+  const { run, create } = fixture(t);
   create.mock.mockImplementation(async () => {
     throw new Error('test-key');
   });
@@ -98,11 +96,10 @@ test('创建失败不回落本地，不泄漏密钥，同轮不重复申请', as
     }
   });
   assert.equal(create.mock.callCount(), 1);
-  assert.equal(release.mock.callCount(), 1);
 });
 
 test('在创建中停止时仍回收晚到的沙箱，禁止后续执行', async (t) => {
-  const { run, create, controller, box, release } = fixture(t);
+  const { run, create, controller, box } = fixture(t);
   create.mock.mockImplementation(async () => {
     controller.abort();
     return box;
@@ -112,28 +109,16 @@ test('在创建中停止时仍回收晚到的沙箱，禁止后续执行', async
     { name: 'AbortError' },
   );
   assert.equal(box.kill.mock.callCount(), 1);
-  assert.equal(release.mock.callCount(), 1);
-});
-
-test('名额已满不创建实例，不重放整轮会话', async (t) => {
-  const { run, create, sandbox } = fixture(t);
-  sandbox.acquire.mock.mockImplementation(async () => undefined);
-  await assert.rejects(
-    run((call) => call('bash', { command: 'true' })),
-    /繁忙/,
-  );
-  assert.equal(create.mock.callCount(), 0);
 });
 
 test('超量输出终止实例，禁止续用或重复销毁', async (t) => {
-  const { run, box, release } = fixture(t);
+  const { run, box } = fixture(t);
   await run(async (call) => {
     await assert.rejects(call('bash', { command: 'x'.repeat(65536) }), /输出超过限制/);
     assert.equal(box.kill.mock.callCount(), 1);
     await assert.rejects(call('read', { path: 'other' }), /已关闭/);
   });
   assert.equal(box.kill.mock.callCount(), 1);
-  assert.equal(release.mock.callCount(), 1);
 });
 
 test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调返回状态', async (t) => {
@@ -183,7 +168,7 @@ test('未配密钥只提供时间工具，不启用 Pi 默认的本机工具', a
 });
 
 test('命令超时后关闭本轮沙箱，清理失败不覆盖原始错误', async (t) => {
-  const { box, release, run } = fixture(t);
+  const { box, run } = fixture(t);
   t.mock.method(console, 'warn', () => {});
   box.commands.run = async (_, { signal, timeoutMs }) => {
     assert.equal(timeoutMs, 120_000);
@@ -198,7 +183,6 @@ test('命令超时后关闭本轮沙箱，清理失败不覆盖原始错误', as
     /命令执行超时/,
   );
   assert.equal(box.kill.mock.callCount(), 1);
-  assert.equal(release.mock.callCount(), 0);
 });
 
 test('读取二进制和过大文件时不把文件内容带回模型', async (t) => {
@@ -275,4 +259,198 @@ test('文件读取时变化或上传失败时不泄露 SDK 信息，允许同名
     await send();
     assert.equal(sandbox.publish.mock.callCount(), 2);
   });
+});
+
+test('同名文件按序号导入一次，普通对话不读取 OSS 对象', async (t) => {
+  const { run, files, create } = fixture(t);
+  const load = t.mock.fn(async () => Buffer.from('first'));
+  const inputs = [
+    { name: '运费 (1).XLSX', mime_type: 'application/xlsx', data: load },
+    { name: '运费 (1).XLSX', mime_type: 'application/xlsx', data: Buffer.from('second') },
+  ];
+  await run((call) => call('get_current_time', {}), inputs);
+  assert.equal(load.mock.callCount(), 0);
+  await run((call) => Promise.all([call('bash', { command: 'a' }), call('bash', { command: 'b' })]), inputs);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(load.mock.callCount(), 1);
+  assert.equal(Buffer.from(files.get('/home/user/inputs/1.xlsx')).toString(), 'first');
+  assert.equal(Buffer.from(files.get('/home/user/inputs/2.xlsx')).toString(), 'second');
+});
+
+test('分块传输按原始顺序合并，命令不包含用户文件名', async (t) => {
+  const { run, box, files } = fixture(t);
+  const data = Buffer.alloc(8 * 1024 * 1024 + 1, 7);
+  const path = '/home/user/inputs/1.csv';
+  box.commands.run = t.mock.fn(async (command) => {
+    assert.equal(command, `cat ${path}.part0 ${path}.part1 > ${path} && rm ${path}.part0 ${path}.part1`);
+    assert.deepEqual(Buffer.concat([0, 1].map((i) => Buffer.from(files.get(path + '.part' + i)))), data);
+  });
+  await run(
+    (call) => call('write', { path: 'done', content: 'ok' }),
+    [{ name: '成本 $(echo title).csv', mime_type: 'text/csv', data }],
+  );
+  assert.equal(box.commands.run.mock.callCount(), 1);
+});
+
+test('导入失败不泄露 OSS 信息、重试或执行命令，仍销毁实例', async (t) => {
+  const { box, run } = fixture(t);
+  const data = t.mock.fn(async () => {
+    throw new Error('signed-url-secret');
+  });
+  box.commands.run = t.mock.fn();
+  await run(
+    async (call) => {
+      for (let i = 0; i < 2; i++)
+        await assert.rejects(call('bash', { command: 'pwd' }), { message: '无法将本轮附件导入沙箱，请重新发送' });
+    },
+    [{ name: 'a.pdf', mime_type: 'application/pdf', data }],
+  );
+  assert.equal(data.mock.callCount(), 1);
+  assert.equal(box.commands.run.mock.callCount(), 0);
+  assert.equal(box.kill.mock.callCount(), 1);
+});
+
+test('导入中止后不继续写入', async (t) => {
+  const { box, run, files, controller } = fixture(t);
+  const data = async () => {
+    controller.abort();
+    return Buffer.from('x');
+  };
+  await assert.rejects(
+    run((call) => call('bash', { command: 'pwd' }), [{ name: 'a.csv', mime_type: 'text/csv', data }]),
+    { name: 'AbortError' },
+  );
+  assert.equal(files.size, 0);
+  assert.equal(box.kill.mock.callCount(), 1);
+});
+
+test('预装模板仅传入本轮文件，首次调用即可运行 Python', async (t) => {
+  const { sandbox, create, run, files } = fixture(t);
+  sandbox.config.template = 'yt-agent-office-v2';
+  await run(
+    async (call, session) => {
+      assert.ok(!session.getActiveToolNames().includes('prepare_office'));
+      await call('bash', { command: 'python3 -V' });
+    },
+    [{ name: '数据.pdf', mime_type: 'application/pdf', data: Buffer.from('%PDF-1.4') }],
+  );
+  assert.equal(create.mock.calls[0].arguments[0], sandbox.config.template);
+  assert.deepEqual([...files.keys()], ['/home/user/inputs/1.pdf']);
+});
+
+test('离线包按需加载，每轮一次，已有 PDF 输入时自动加载', async (t) => {
+  const { sandbox, box, run, files } = fixture(t);
+  sandbox.config.office_bundle = import.meta.filename;
+  const archive = '/tmp/yt-office.tar.gz';
+  box.commands.run = t.mock.fn(async (cmd) => {
+    assert.match(cmd, /^tar -xzf /);
+  });
+  await run(async (call) => {
+    await call('write', { path: 'cost.csv', content: '1' });
+    assert.equal(files.has(archive), false);
+    await call('prepare_office', {});
+    await call('prepare_office', {});
+    assert.ok(files.has(archive));
+  });
+  assert.equal(box.commands.run.mock.callCount(), 1);
+  await run(
+    async (call, session) => {
+      assert.ok(!session.getActiveToolNames().includes('prepare_office'));
+      await call('write', { path: 'test.txt', content: 'ok' });
+    },
+    [{ name: '数据.pdf', mime_type: 'application/pdf', data: Buffer.from('%PDF-1.4') }],
+  );
+  assert.equal(box.commands.run.mock.callCount(), 2);
+});
+
+test('沙箱未启用时二进制文件不发送给模型', async () => {
+  await assert.rejects(
+    runPromptWithSession('识别', {
+      provider: 'qwen',
+      attachments: [{ name: 'a.pdf', mime_type: 'application/pdf', data: Buffer.from('%PDF-1.5') }],
+    }),
+    /需要启用云沙箱/,
+  );
+});
+
+test('摘要与交付字节不同、预览含未知网址时均拒绝上传，原名可修正重交', async (t) => {
+  const { box, sandbox } = fixture(t);
+  const data = Buffer.from('test');
+  const receipt = { digest: 'mismatch', rows: [[['网址', null]], [['公告', 'https://unknown.test']]] };
+  box.commands.run = async () => ({ stdout: JSON.stringify(receipt) });
+  box.files.getInfo = async () => ({ size: data.length, type: 'file' });
+  box.files.read = async () => new Blob([data]).stream();
+  sandbox.publish = t.mock.fn(async () => {});
+  await withPiSession({ provider: 'qwen', sandbox }, async (session, turn) => {
+    turn.searched = true;
+    turn.searchUrls.add('https://example.org/news');
+    const send = () => session.getToolDefinition('publish_file').execute('test', { name: '结果.xlsx' });
+    await assert.rejects(send, /核对成品表格/);
+    receipt.digest = createHash('sha256').update(data).digest('hex');
+    await assert.rejects(send, /来源不符/);
+    assert.equal(sandbox.publish.mock.callCount(), 0);
+    receipt.rows[1][0] = ['公告', 'https://example.org/news'];
+    await send();
+    assert.equal(sandbox.publish.mock.callCount(), 1);
+    assert.ok(turn.reports[0].includes('https://example.org/news'));
+  });
+});
+
+test('历史文件按编号延迟读取，同名文件互不覆盖，重复导入保留副本', async (t) => {
+  const { run, files, sandbox, create } = fixture(t);
+  const load = t.mock.fn(async () => Buffer.from('AAA'));
+  sandbox.history = [
+    { name: '相同.csv', size: 3, role: 'assistant', load },
+    { name: '相同.csv', size: 3, role: 'user', load: async () => Buffer.from('BBB') },
+  ];
+  await run(async (call) => {
+    await assert.rejects(call('import_history_file', { file_number: 3 }), /不在当前会话/);
+    assert.equal(create.mock.callCount(), 0);
+    await call('import_history_file', { file_number: 1 });
+    await call('import_history_file', { file_number: 2 });
+    await call('import_history_file', { file_number: 1 });
+    assert.equal(load.mock.callCount(), 1);
+    assert.equal(Buffer.from(files.get('/home/user/history/1.csv')).toString(), 'AAA');
+    assert.equal(Buffer.from(files.get('/home/user/history/2.csv')).toString(), 'BBB');
+  });
+});
+
+test('读取暂时失败后自动恢复，不重跑命令，不重复交付，权限错误不重试', async (t) => {
+  const { run, box, sandbox, create } = fixture(t);
+  sandbox.publish = t.mock.fn(async () => {});
+  const info = t.mock.method(box.files, 'exists', async () => {
+    throw Object.assign(new Error('denied'), { status: 403 });
+  });
+  box.files.getInfo = async () => ({ type: 'file', size: 3 });
+  let first = true;
+  box.files.read = t.mock.fn(async () => {
+    if (first) {
+      first = false;
+      throw Object.assign(new Error('reset'), { code: 'ECONNRESET' });
+    }
+    return new Blob(['abc']).stream();
+  });
+  const command = t.mock.method(box.commands, 'run');
+  await run(async (call) => {
+    await call('bash', { command: 'echo ok' });
+    await call('publish_file', { name: '测试.txt' });
+    await assert.rejects(call('read', { path: 'private.txt' }));
+  });
+  assert.equal(info.mock.callCount(), 1);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(box.files.read.mock.callCount(), 2);
+  assert.equal(command.mock.callCount(), 1);
+  assert.equal(sandbox.publish.mock.callCount(), 1);
+});
+
+test('退避期间取消不会继续访问文件', async (t) => {
+  const { retryTransfer } = await import('../dist/index.js');
+  const controller = new AbortController();
+  const operation = t.mock.fn(async () => {
+    throw Object.assign(new Error('timeout'), { status: 503 });
+  });
+  const pending = retryTransfer(operation, controller.signal);
+  setImmediate(() => controller.abort());
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(operation.mock.callCount(), 1);
 });

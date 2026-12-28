@@ -19,13 +19,38 @@ test('PostgreSQL 独立校验必填项并保留密码原值', () => {
 
 test('模型配置独立校验地址、密钥和模型 ID', () => {
   const valid = { BASE_URL: 'http://127.0.0.1:8080/v1', API_KEY: 'test', MODAL: 'local' };
-  assert.deepEqual(modelConfig(valid), { baseUrl: valid.BASE_URL, modelId: 'local', piProvider: 'dashscope' });
+  assert.deepEqual(modelConfig(valid), {
+    baseUrl: valid.BASE_URL,
+    modelId: 'local',
+    piProvider: 'dashscope',
+    web_search: false,
+  });
   for (const key of Object.keys(valid)) {
     assert.throws(() => modelConfig({ ...valid, [key]: ' ' }, 'qwen'), new RegExp(key));
   }
   for (const bad of ['relative/path', 'file:///tmp/local']) {
     assert.throws(() => modelConfig({ ...valid, BASE_URL: bad }, 'qwen'), /BASE_URL/);
   }
+});
+
+test('千问按百炼模型默认开启搜索，可独立关闭或为兼容代理显式开启', () => {
+  const env = {
+    BASE_URL: 'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    API_KEY: 'test',
+    MODAL: 'qwen3.7-plus',
+    OPENAI_WEB_SEARCH: 'false',
+  };
+  assert.equal(modelConfig(env, 'qwen').web_search, true);
+  assert.equal(
+    modelConfig({ ...env, BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1', MODAL: 'qwen-plus' })
+      .web_search,
+    true,
+  );
+  assert.equal(modelConfig({ ...env, QWEN_WEB_SEARCH: 'false' }).web_search, false);
+  assert.equal(modelConfig({ ...env, MODAL: 'qwen-max' }).web_search, false);
+  const proxy = { ...env, BASE_URL: 'https://example.org/v1' };
+  assert.equal(modelConfig(proxy).web_search, false);
+  assert.equal(modelConfig({ ...proxy, QWEN_WEB_SEARCH: 'true' }).web_search, true);
 });
 
 test('默认优先 OpenAI，未配置时使用千问，显式选择时保持原模型', () => {
@@ -47,7 +72,9 @@ test('模型单独配置，选项不返回地址或密钥，缺少 OpenAI 密钥
     piProvider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     modelId: 'gpt-6.3-astra',
+    web_search: true,
   });
+  assert.equal(modelConfig({ OPENAI_API_KEY: 'test', OPENAI_WEB_SEARCH: 'false' }).web_search, false);
 });
 
 test('Worker 区分单实例容量和用户限额，拒绝无效并发配置', () => {
@@ -76,9 +103,8 @@ test('FC 仅使用专用凭证，限制域名并校验并发上限', () => {
     api_key: 'test',
     domain: 'cn-hangzhou.e2b.fc.aliyuncs.com',
     template: 'code-interpreter-v1',
-    concurrency: 2,
   });
   assert.throws(() => sandboxConfig({ ...env, FC_SANDBOX_REGION: 'host.example/' }), /REGION/);
-  assert.throws(() => sandboxConfig({ ...env, FC_SANDBOX_CONCURRENCY: '0' }), /CONCURRENCY/);
+  assert.deepEqual(sandboxConfig({ ...env, FC_SANDBOX_CONCURRENCY: '2' }), sandboxConfig(env));
   assert.throws(() => sandboxConfig({ ...env, E2B_SANDBOX_URL: 'http://localhost' }), /SANDBOX_URL/);
 });

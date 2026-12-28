@@ -1,7 +1,8 @@
 import { buildContextEntries, resizeImage, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { PiSessionSnapshot } from './session.js';
+import { readData, type InputFile } from './sandbox/inputs.js';
 
-type ImageFile = { mime_type: string; data: Buffer };
+type ImageFile = Pick<InputFile, 'mime_type' | 'data'>;
 
 function images(entry: SessionEntry) {
   if (entry.type !== 'message' || entry.message.role !== 'user' || !Array.isArray(entry.message.content)) return [];
@@ -19,11 +20,8 @@ export async function referenceImages(entry: SessionEntry, files: ImageFile[]) {
     let index = positions.shift();
     while (skipped && index !== undefined) {
       const file = files[index]!;
-      if (
-        file.data.toString('base64') === part.data ||
-        (await resizeImage(file.data, file.mime_type))?.data === part.data
-      )
-        break;
+      const data = await readData(file);
+      if (data.toString('base64') === part.data || (await resizeImage(data, file.mime_type))?.data === part.data) break;
       index = positions.shift();
     }
     if (index === undefined) throw new Error('无法关联 Pi 图片与原附件');
@@ -40,7 +38,7 @@ export async function restoreImages(
     for (const part of images(entry)) {
       if (!part.data.startsWith('attachment:')) continue;
       const file = await load(entry.id, Number(part.data.slice('attachment:'.length)));
-      const image = await resizeImage(file.data, file.mime_type);
+      const image = await resizeImage(await readData(file), file.mime_type);
       if (!image) throw new Error('历史图片处理失败');
       part.data = image.data;
       part.mimeType = image.mimeType;

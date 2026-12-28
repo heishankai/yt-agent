@@ -11,7 +11,9 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { CommandExitError, FileNotFoundError, TimeoutError, type Sandbox } from 'e2b';
 import { homedir } from 'node:os';
-import type { TSchema } from 'typebox';
+import { Type, type TSchema } from 'typebox';
+import { historyTool } from './history.js';
+import { retryTransfer } from './retry.js';
 import { publishTool } from './publish.js';
 import { sandboxCwd as cwd, type TurnSandbox } from './fc.js';
 
@@ -34,23 +36,25 @@ function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
   const options = signal ? { signal } : {};
   return {
     async access(path: string) {
-      if (!(await safe(() => sandbox.files.exists(remote(path), options)))) {
+      if (!(await safe(() => retryTransfer(() => sandbox.files.exists(remote(path), options), signal)))) {
         throw Object.assign(new Error('文件不存在'), { code: 'ENOENT' });
       }
     },
     async readFile(path: string) {
-      return safe(async () => {
-        const data = await sandbox.files.read(remote(path), { ...options, format: 'stream' });
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        for await (const chunk of data) {
-          size += chunk.length;
-          if (size > 1024 * 1024 || chunk.includes(0))
-            throw new ToolError('请使用 bash 在沙箱内处理大文件或二进制文件');
-          chunks.push(chunk);
-        }
-        return Buffer.concat(chunks);
-      });
+      return safe(() =>
+        retryTransfer(async () => {
+          const data = await sandbox.files.read(remote(path), { ...options, format: 'stream' });
+          const chunks: Uint8Array[] = [];
+          let size = 0;
+          for await (const chunk of data) {
+            size += chunk.length;
+            if (size > 1024 * 1024 || chunk.includes(0))
+              throw new ToolError('请使用 bash 在沙箱内处理大文件或二进制文件');
+            chunks.push(chunk);
+          }
+          return Buffer.concat(chunks);
+        }, signal),
+      );
     },
     async mkdir(path: string) {
       await safe(() => sandbox.files.makeDir(remote(path), options));
@@ -104,6 +108,22 @@ function bashOperations(sandbox: Sandbox, turn: TurnSandbox): BashOperations {
   };
 }
 
+function officeTool(turn: TurnSandbox) {
+  return defineTool({
+    name: 'prepare_office',
+    label: '准备办公环境',
+    description:
+      '仅在需要处理 Excel、Word、PPT、PDF 或绘制中文图表时，在执行 Python 前调用一次。普通计算、CSV 和 TSV 无需调用。',
+    parameters: Type.Object({}),
+    executionMode: 'sequential',
+    async execute(_id, _args, signal) {
+      const sandbox = await turn.get(signal);
+      await turn.installOffice(sandbox, signal);
+      return { content: [{ type: 'text', text: '办公依赖和中文字体已就绪。' }], details: {} };
+    },
+  });
+}
+
 // 只透出 Pi 的参数校验、文本编辑和命令退出信息，隔离 SDK 错误中的请求细节。
 export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
   function remote<P extends TSchema, D, S>(
@@ -127,6 +147,8 @@ export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
   }
 
   return [
+    ...(turn.officeOnDemand ? [officeTool(turn)] : []),
+    ...(turn.history.length ? [historyTool(turn, turn.history)] : []),
     ...(turn.publish ? [publishTool(turn, turn.publish)] : []),
     remote(
       '执行代码',

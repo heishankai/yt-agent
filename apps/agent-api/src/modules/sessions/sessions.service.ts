@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ObjectStorage } from '@yt-agent/storage';
-import { parseAttachments, matchesType } from './attachments';
+import { parseAttachments, matchesType, isOffice } from './attachments';
 import {
   ServiceUnavailableException,
   ConflictException,
@@ -235,7 +235,7 @@ export class SessionsService {
     return file.object_key ? { url: await this.storage.accessUrl(file.object_key) } : file;
   }
 
-  /** 图片仅读文件头，文本按上限校验 UTF-8。等待 OSS 时不占用数据库事务。 */
+  /** Office 仅取文件尾部，普通文本全量验证，其他类型仅读取开头。等待 OSS 时不占用数据库事务。 */
   private async verifyUploads(session_id: string, owner: SessionOwner, ids: string[]) {
     const files = await this.sessions.query<(MessageAttachment & { object_key: string })[]>(
       `SELECT a.name,a.mime_type,a.size,a.object_key FROM agent.message_attachments a
@@ -249,16 +249,16 @@ export class SessionsService {
     await Promise.all(
       files.map(async ({ object_key, size, mime_type }) => {
         try {
-          const length = await this.storage.size(object_key);
-          if (
-            length === size &&
-            matchesType(await this.storage.get(object_key, mime_type === 'text/plain' ? size : 12), mime_type)
-          )
-            return;
+          if ((await this.storage.size(object_key)) === size) {
+            const sample = isOffice(mime_type)
+              ? await this.storage.tail(object_key, Math.min(size, 512 * 1024))
+              : await this.storage.get(object_key, mime_type === 'text/plain' ? size : Math.min(size, 4096));
+            if (matchesType(sample, mime_type, size)) return;
+          }
         } catch {
           throw new ServiceUnavailableException('无法读取上传的附件，请重新发送');
         }
-        throw new BadRequestException('附件大小或内容与声明不符，请使用图片或 UTF-8 文本文件');
+        throw new BadRequestException('附件大小或格式不符，请检查文件是否完整、未加密且扩展名正确');
       }),
     );
   }

@@ -1,4 +1,3 @@
-import { SandboxCapacity } from './sandbox-capacity';
 import { ObjectStorage } from '@yt-agent/storage';
 import { AttachmentCleanup } from './attachment-cleanup';
 import { redisConfig, workerConfig } from '@yt-agent/config';
@@ -20,7 +19,6 @@ import { SessionRunService } from './session-run.service';
     RunCancellationListener,
     ReplyPublisher,
     SessionRunService,
-    SandboxCapacity,
   ],
   imports: [
     BullModule.forRoot({

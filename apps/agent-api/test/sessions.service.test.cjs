@@ -75,7 +75,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   const question = await service.saveUserMessage(created.id, owner, '分析', [ticket.id]);
   await assert.rejects(service.saveUserMessage(created.id, owner, '重复使用', [ticket.id]), { status: 400 });
   const row = (await service.listMessages(created.id, owner)).find((item) => item.id === question.id);
-  assert.deepEqual(row.attachments, [{ name: '运费.csv', mime_type: 'text/plain', size: data.length }]);
+  assert.deepEqual(row.attachments, [{ name: '运费.csv', mime_type: 'text/csv', size: data.length }]);
   assert.deepEqual(await service.attachment(created.id, question.id, 0, owner), { url: 'https://example.invalid/get' });
   await assert.rejects(service.attachment(created.id, question.id, 0, { ...owner, principal_id: 'other' }), {
     status: 404,
@@ -156,9 +156,9 @@ test('按原始字节累计附件大小，图片和文本分别提示超限原�
   const text = { name: '说明.txt', size: 1 };
   assert.equal(parseAttachments(files).length, 5);
   assert.throws(() => parseAttachments([...files, text]), /附件合计不能超过 50 MB/);
-  const csv = { name: '清单.csv', size: 128 * 1024 };
+  const csv = { name: '清单.csv', size: 50 * 1024 * 1024 };
   assert.equal(parseAttachments([csv]).length, 1);
-  assert.throws(() => parseAttachments([csv, text]), /文本附件合计不能超过 128 KB/);
+  assert.throws(() => parseAttachments([{ ...text, size: 128 * 1024 }, text]), /文本附件合计不能超过 128 KB/);
 });
 
 test('拒绝不支持的格式、伪造内容和重复附件 ID', () => {
@@ -176,4 +176,35 @@ test('拒绝不支持的格式、伪造内容和重复附件 ID', () => {
   assert.equal(matchesType(Buffer.from([0]), 'text/plain'), false);
   const id = require('node:crypto').randomUUID();
   for (const ids of [[id, id], [file], ['bogus']]) assert.throws(() => attachmentIds(ids), { status: 400 });
+});
+
+test('按 Office 中央目录区分工作簿、文档和演示文稿，拒绝扩展名不匹配的上传', () => {
+  const formats = { xlsx: 'xl/workbook.xml', docx: 'word/document.xml', pptx: 'ppt/presentation.xml' };
+  for (const [ext, part] of Object.entries(formats)) {
+    const header = Buffer.alloc(46);
+    header.writeUInt32LE(0x02014b50);
+    header.writeUInt16LE(part.length, 28);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50);
+    end.writeUInt32LE(header.length + part.length, 12);
+    const directory = Buffer.concat([header, Buffer.from(part), end]);
+    for (const type of Object.keys(formats)) {
+      const [file] = parseAttachments([{ name: '合同.' + type.toUpperCase(), size: directory.length }]);
+      assert.equal(matchesType(directory, file.mime_type), ext === type);
+      assert.equal(matchesType(Buffer.from('PK\x03\x04'), file.mime_type), false);
+    }
+  }
+  assert.ok(matchesType(Buffer.from('%PDF-1.6'), 'application/pdf'));
+  assert.equal(matchesType(Buffer.from('任意内容'), 'application/pdf'), false);
+  assert.throws(() => parseAttachments([{ name: '宏.xlsm', size: 123 }]), { status: 400 });
+});
+
+test('表格头按 UTF-8 检查，采样截断中文不会误判', () => {
+  const prefix = Buffer.from('订单').subarray(0, 5);
+  for (const type of ['text/csv', 'text/tab-separated-values']) {
+    assert.ok(matchesType(prefix, type, 8000));
+    assert.equal(matchesType(prefix, type), false);
+    assert.equal(matchesType(Buffer.from([0xff]), type, 8000), false);
+    assert.equal(matchesType(Buffer.from('PK\x03\x04\x00'), type), false);
+  }
 });

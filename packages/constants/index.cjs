@@ -7,7 +7,7 @@ exports.ATTACHMENT_LIMIT = limits;
 
 exports.attachmentSizeError = (total, text) => {
   if (text > limits.textBytes) return `文本附件合计不能超过 ${limits.textBytes / KB} KB，请截取需要分析的内容`;
-  if (total > limits.bytes) return `附件合计不能超过 ${limits.bytes / MB} MB，请压缩图片或分批发送`;
+  if (total > limits.bytes) return `附件合计不能超过 ${limits.bytes / MB} MB，请压缩文件或分批发送`;
 };
 
 exports.ATTACHMENT_TYPES = {
@@ -16,7 +16,12 @@ exports.ATTACHMENT_TYPES = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.txt': 'text/plain',
-  '.csv': 'text/plain',
+  '.csv': 'text/csv',
+  '.tsv': 'text/tab-separated-values',
+  '.pdf': 'application/pdf',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.md': 'text/plain',
   '.json': 'text/plain',
   '.log': 'text/plain',

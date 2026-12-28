@@ -64,6 +64,11 @@ export class ObjectStorage {
     return response.content;
   }
 
+  async tail(key: string, length: number) {
+    const response = await this.oss.get(this.checked(key), { headers: { Range: `bytes=-${length}` } });
+    return response.content as Buffer;
+  }
+
   async size(key: string) {
     const { res } = await this.oss.head(this.checked(key));
     return Number((res.headers as Record<string, string>)['content-length']);

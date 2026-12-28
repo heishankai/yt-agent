@@ -7,7 +7,7 @@ const { AgentSession, AgentMessage, postgresOptions } = require('@yt-agent/datab
 const { SessionRunService } = require('../dist/session-run.service.js');
 const { AgentRunProcessor } = require('../dist/agent-run.processor.js');
 
-async function setup(t, replyForRequest = () => '相同回复', sandbox) {
+async function setup(t, replyForRequest = () => '相同回复', enableSandbox = false) {
   const modelRequests = [];
   const server = createServer(async (req, res) => {
     const body = [];
@@ -34,6 +34,7 @@ async function setup(t, replyForRequest = () => '相同回复', sandbox) {
   process.env.BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
   process.env.API_KEY = 'local-test';
   process.env.MODAL = 'local-test';
+  process.env.FC_SANDBOX_API_KEY = enableSandbox ? 'local' : '';
 
   const db = await new DataSource(postgresOptions()).initialize();
   const runner = db.createQueryRunner();
@@ -49,7 +50,7 @@ async function setup(t, replyForRequest = () => '相同回复', sandbox) {
   const sessions = runner.manager.getRepository(AgentSession);
   const messages = runner.manager.getRepository(AgentMessage);
   const storage = {};
-  const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage, { forUser: () => sandbox }));
+  const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage));
   return { runner, sessions, messages, processor, modelRequests, storage };
 }
 
@@ -473,10 +474,11 @@ test('删除聊天、过期草稿都进入清理队列，失败可重试，延�
 test('Pi 交付的文件随回复提交，失败对象等待过期，重复任务不重传，删除会话清理全部对象', async (t) => {
   const { createRequire } = require('node:module');
   const { Sandbox } = createRequire(require.resolve('../../../packages/pi-adapter/package.json'))('e2b');
-  const { sandboxConfig } = require('@yt-agent/config');
   const data = Buffer.from('private-file-content');
+  const imported = new Map();
   t.mock.method(Sandbox, 'create', async () => ({
     files: {
+      write: async (path, bytes) => imported.set(path, Buffer.from(bytes)),
       getInfo: async () => ({ type: 'file', size: data.length }),
       read: async () => new Blob([data]).stream(),
     },
@@ -492,7 +494,7 @@ test('Pi 交付的文件随回复提交，失败对象等待过期，重复任�
   const { runner, sessions, messages, processor, modelRequests, storage } = await setup(
     t,
     (i) => (i === 0 ? { tool_calls } : '处理完成'),
-    { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' }), acquire: async () => async () => {} },
+    true,
   );
   storage.key = (tenant, session, id) => [tenant, session, id].join('/');
   storage.put = t.mock.fn(async (_key, _data, _mime, name) => {
@@ -501,19 +503,32 @@ test('Pi 交付的文件随回复提交，失败对象等待过期，重复任�
   const { id: session_id } = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
   const prompt = '生成报表';
   const user = await messages.save({ session_id, role: 'user', content: prompt });
+  const inputKey = 'test/input/' + session_id;
+  storage.get = t.mock.fn(async (key) => {
+    assert.equal(key, inputKey);
+    return data;
+  });
+  await runner.query(
+    `INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,object_key,size)
+     VALUES ($1,$2,0,'账单.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',$3,$4)`,
+    [session_id, user.id, inputKey, data.length],
+  );
   const reply_message_id = randomUUID();
   const job = {
     name: 'prompt',
-    data: { session_id, user_message_id: user.id, reply_message_id, prompt, provider: 'qwen' },
+    data: { session_id, has_attachments: true, user_message_id: user.id, reply_message_id, prompt, provider: 'qwen' },
   };
   await processor.process(job);
   await processor.process(job);
   assert.equal(modelRequests.length, 2);
   assert.equal(storage.put.mock.callCount(), 3);
+  assert.equal(storage.get.mock.callCount(), 1);
+  assert.deepEqual(imported.get('/home/user/inputs/1.xlsx'), data);
+  assert.match(JSON.stringify(modelRequests[0]), /账单.xlsx.*inputs\/1.xlsx/);
   const rows = await runner.query(
     `SELECT name,position,message_id,expires_at IS NOT NULL AS pending,data
-    FROM agent.message_attachments WHERE session_id=$1 ORDER BY position`,
-    [session_id],
+    FROM agent.message_attachments WHERE session_id=$1 AND object_key<>$2 ORDER BY position`,
+    [session_id, inputKey],
   );
   assert.deepEqual(
     rows,
@@ -528,6 +543,7 @@ test('Pi 交付的文件随回复提交，失败对象等待过期，重复任�
   const entries = await runner.query('SELECT payload FROM agent.session_entries WHERE session_id=$1', [session_id]);
   const snapshot = JSON.stringify([entries, modelRequests]);
   for (const value of [
+    inputKey,
     'private-oss-error',
     data.toString(),
     data.toString('base64'),
@@ -542,4 +558,91 @@ test('Pi 交付的文件随回复提交，失败对象等待过期，重复任�
     'test/' + session_id + '/%',
   ]);
   assert.equal(cleanup.length, 3);
+});
+
+test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入，断线回读不重复上传', async (t) => {
+  const { createRequire } = require('node:module');
+  const { Sandbox } = createRequire(require.resolve('../../../packages/pi-adapter/package.json'))('e2b');
+  const imports = [];
+  const objects = new Map();
+  const make = t.mock.method(Sandbox, 'create', async () => {
+    const n = imports.length;
+    const imported = new Map();
+    imports.push(imported);
+    const data = n === 0 ? 'original' : 'revised';
+    return {
+      files: {
+        write: async (path, buffer) => imported.set(path, Buffer.from(buffer).toString()),
+        getInfo: async () => ({ type: 'file', size: data.length }),
+        read: async () => new Blob([data]).stream(),
+      },
+      kill: async () => true,
+    };
+  });
+  const call = (id, name, args) => ({
+    tool_calls: [{ id, index: 0, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+  });
+  const responses = [
+    call('a', 'publish_file', { name: '订单.csv' }),
+    '已生成',
+    call('b', 'import_history_file', { file_number: 1 }),
+    call('c', 'publish_file', { name: '订单修改.csv' }),
+    '已修改',
+    '普通回复',
+    call('d', 'import_history_file', { file_number: 1 }),
+    '无文件',
+  ];
+  const { runner, sessions, messages, processor, storage, modelRequests } = await setup(t, (i) => responses[i], true);
+  storage.key = (tenant, session, id) => [tenant, session, id].join('/');
+  storage.put = t.mock.fn(async (key, data) => {
+    objects.set(key, data);
+    if (objects.size === 1) throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' });
+  });
+  storage.get = t.mock.fn(async (key) => objects.get(key));
+  const one = await sessions.save({ tenant_id: 'a', principal_id: 'first' });
+  const other = await sessions.save({ tenant_id: 'a', principal_id: 'second' });
+  const send = async (session_id, prompt) => {
+    const user = await messages.save({ session_id, role: 'user', content: prompt });
+    await processor.process({
+      name: 'prompt',
+      data: { session_id, user_message_id: user.id, reply_message_id: randomUUID(), provider: 'qwen', prompt },
+    });
+    return user;
+  };
+  await send(one.id, '生成订单.csv');
+  // 另一个租户、同名原件、临时对象、非当前路径均不应被误选。
+  const foreign = await sessions.save({ tenant_id: 'b', principal_id: 'first' });
+  for (const sid of [foreign.id, other.id, one.id]) {
+    const entry = {
+      id: randomUUID(),
+      parentId: null,
+      type: 'message',
+      timestamp: new Date().toISOString(),
+      message: { role: 'user', content: '旁支', timestamp: Date.now() },
+    };
+    await runner.query('INSERT INTO agent.session_entries(session_id,payload) VALUES($1,$2)', [sid, entry]);
+    const user = await messages.save({ session_id: sid, role: 'user', content: '旁支', pi_entry_id: entry.id });
+    await runner.query(
+      "INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,object_key,size) VALUES ($1,$2,0,'订单.csv','text/csv',$3,7)",
+      [sid, user.id, 'other/' + sid],
+    );
+  }
+  await runner.query(
+    "INSERT INTO agent.message_attachments(session_id,name,mime_type,object_key,size,expires_at) VALUES ($1,'订单.csv','text/csv',$2,7,now()+interval '1 hour')",
+    [one.id, 'staged/' + one.id],
+  );
+  await send(one.id, '把刚才的文件增加一列');
+  await send(other.id, '你好');
+  await send(other.id, '读取刚才的文件');
+  assert.equal(make.mock.callCount(), 2);
+  assert.equal(imports[1].get('/home/user/history/1.csv'), 'original');
+  assert.equal(storage.put.mock.callCount(), 2);
+  assert.equal(objects.size, 2);
+  assert.deepEqual(
+    [...objects.values()].map((x) => x.toString()),
+    ['original', 'revised'],
+  );
+  assert.equal(storage.get.mock.callCount(), 2);
+  assert.ok(storage.get.mock.calls.every((c) => c.arguments[0].startsWith('a/' + one.id + '/')));
+  assert.ok(!JSON.stringify(modelRequests).includes('a/' + one.id + '/'));
 });

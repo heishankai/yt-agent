@@ -3,8 +3,43 @@ import { ATTACHMENT_LIMIT, ATTACHMENT_TYPES, attachmentSizeError } from '@yt-age
 import { isUtf8 } from 'node:buffer';
 import { extname } from 'node:path';
 
-export function matchesType(bytes: Buffer, type: string) {
+// 根据 ZIP 中央目录区分 Office 类型，不在 API 解压用户文档。
+const officeParts = new Map([
+  [ATTACHMENT_TYPES['.xlsx'], 'xl/workbook.xml'],
+  [ATTACHMENT_TYPES['.docx'], 'word/document.xml'],
+  [ATTACHMENT_TYPES['.pptx'], 'ppt/presentation.xml'],
+]);
+
+export function isOffice(type: string) {
+  return officeParts.has(type);
+}
+
+export function matchesType(bytes: Buffer, type: string, size = bytes.length) {
+  const part = officeParts.get(type);
+  if (part) {
+    // 只匹配中央目录记录中的完整文件名，不接受改后缀的普通 ZIP。
+    const end = bytes.lastIndexOf('PK\x05\x06');
+    if (end < 0 || end + 22 > bytes.length) return false;
+    const start = bytes.lastIndexOf(part, end) - 46;
+    return (
+      start >= Math.max(0, end - bytes.readUInt32LE(end + 12)) &&
+      bytes.readUInt32LE(start) === 0x02014b50 &&
+      bytes.readUInt16LE(start + 28) === part.length
+    );
+  }
   switch (type) {
+    case 'application/pdf':
+      return bytes.subarray(0, 5).toString('latin1') === '%PDF-';
+    case 'text/csv':
+    case 'text/tab-separated-values':
+      if (bytes.includes(0) || bytes.toString('latin1', 0, 5) === '%PDF-') return false;
+      try {
+        // 大表只取前缀，允许采样边界落在多字节字符中间。
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: bytes.length < size });
+        return true;
+      } catch {
+        return false;
+      }
     case 'image/png':
       return bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a';
     case 'image/jpeg':

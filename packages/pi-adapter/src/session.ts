@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { modelConfig, type ModelProvider } from '@yt-agent/config';
+import type { ToolProgress } from '@yt-agent/types';
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -14,8 +15,10 @@ import {
   type AgentSession,
 } from '@earendil-works/pi-coding-agent';
 import { systemPrompt } from './prompts/index.js';
+import type { InputFile } from './sandbox/inputs.js';
 import { TurnSandbox, type SandboxOptions } from './sandbox/fc.js';
 import { sessionTools } from './tools/index.js';
+import { webSearchExtension } from './web-search.js';
 
 /** PostgreSQL 恢复 Pi 会话时需要的原生记录和续聊位置。 */
 export interface PiSessionSnapshot {
@@ -40,11 +43,11 @@ function restoreEntry(entry: SessionEntry): SessionEntry {
 type ModelConfig = ReturnType<typeof modelConfig>;
 
 /** OpenAI 复用 Pi 内置模型，百炼通过兼容接口注册到本轮运行时。 */
-function resolveModel(runtime: ModelRuntime, { piProvider, baseUrl, modelId }: ModelConfig) {
+function resolveModel(runtime: ModelRuntime, { piProvider, baseUrl, modelId, web_search }: ModelConfig) {
   if (piProvider === 'dashscope') {
     runtime.registerProvider(piProvider, {
       baseUrl,
-      api: 'openai-completions',
+      api: web_search ? 'openai-responses' : 'openai-completions',
       apiKey: '$API_KEY',
       // 沿用 Pi 读取 models.json 时为自定义模型补齐的默认值。
       models: [
@@ -75,6 +78,7 @@ export async function createPiSession(
   snapshot?: PiSessionSnapshot,
   config?: ModelConfig,
   sandbox?: TurnSandbox,
+  onTool?: (tool: ToolProgress) => void,
 ) {
   const manager = snapshot
     ? SessionManager.inMemory(cwd, undefined, [snapshot.header, ...snapshot.entries.map(restoreEntry)])
@@ -91,6 +95,7 @@ export async function createPiSession(
     agentDir,
     settingsManager,
     systemPromptOverride: () => systemPrompt(sandbox),
+    extensionFactories: [webSearchExtension(onTool, sandbox, !!config?.web_search)],
   });
   await resourceLoader.reload();
 
@@ -125,23 +130,25 @@ export interface PiSessionOptions {
   provider?: ModelProvider;
   signal?: AbortSignal | undefined;
   sandbox?: SandboxOptions | undefined;
+  attachments?: InputFile[];
+  onTool?: (tool: ToolProgress) => void;
 }
 
 /** 每轮独立的 Pi 工作目录，成功、失败和中止时都释放会话并清理文件。 */
 export async function withPiSession<T>(
-  { previous, provider, sandbox, signal }: PiSessionOptions,
-  run: (session: AgentSession) => Promise<T>,
+  { previous, provider, sandbox, signal, attachments, onTool }: PiSessionOptions,
+  run: (session: AgentSession, turn?: TurnSandbox) => Promise<T>,
 ): Promise<T> {
   const config = modelConfig(process.env, provider);
   const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
-  const turn = sandbox && new TurnSandbox(sandbox);
+  const turn = sandbox && new TurnSandbox(sandbox, attachments);
   const close = () => void turn?.close();
   signal?.addEventListener('abort', close, { once: true });
   try {
     signal?.throwIfAborted();
-    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config, turn);
+    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config, turn, onTool);
     try {
-      return await run(session);
+      return await run(session, turn);
     } finally {
       session.dispose();
       await session.modelRuntime.dispose();

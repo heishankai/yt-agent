@@ -418,7 +418,7 @@ test('多选附件后切换会话保留草稿，移除单个文件后其余文�
   await page.route(path + '/messages', (route) =>
     route.fulfill(
       ok([
-        { ...user, content: '分析运费', attachments: [{ name: '运费.csv', mime_type: 'text/plain', size: 4 }] },
+        { ...user, content: '分析运费', attachments: [{ name: '运费.csv', mime_type: 'text/csv', size: 4 }] },
         reply,
       ]),
     ),
@@ -483,7 +483,7 @@ test('允许超过 5 MB 的截图，追加超限文件只提示对应限制并�
   await paste('截图.png', 6 * 1024 * 1024);
   const preview = page.getByAltText('截图.png');
   await expect(preview).toBeVisible();
-  await paste('清单.csv', 129 * 1024);
+  await paste('清单.txt', 129 * 1024);
   await expect(page.getByText(/文本附件合计不能超过 128 KB/)).toBeVisible();
   await paste('照片.png', 45 * 1024 * 1024);
   await expect(page.getByText(/附件合计不能超过 50 MB/)).toBeVisible();
@@ -762,4 +762,26 @@ test('生成完成后按顺序展示下载卡片，刷新后仍通过消息接�
     expect(await readFile(await file.path(), 'utf8')).toBe('省份,运费\n浙江,100');
     expect(downloads).toBe(i + 1);
   }
+});
+
+test('选择 Office 和 PDF 后仅在发送时上传，支持超过 128 KB 的 CSV', async ({ page }) => {
+  await openChat(page);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '添加附件' }).click();
+  const picker = await chooser;
+  const names = ['运费.xlsx', '合同.docx', '路演.pptx', '说明.pdf', '订单.csv'];
+  const accept = await picker.element().getAttribute('accept');
+  for (const name of names) expect(accept?.split(',')).toContain('.' + name.split('.')[1]);
+  const uploads: string[] = [];
+  page.on('request', (req) => {
+    if (req.method() === 'PUT') uploads.push(req.url());
+  });
+  await picker.setFiles(
+    names.map((name) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.alloc(150000, 65) })),
+  );
+  await expect(page.locator('.ant-file-card-list-item')).toHaveCount(names.length);
+  expect(uploads).toHaveLength(0);
+  await page.getByRole('textbox').fill('分析订单');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect.poll(() => uploads.length).toBe(names.length);
 });

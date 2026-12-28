@@ -70,7 +70,15 @@ function readModelConfig(env: Env, provider: ModelProvider) {
   }
   setting(env, prefix + 'API_KEY');
   const modelId = setting(env, prefix + 'MODAL', defaultModel).trim();
-  return { baseUrl, modelId, piProvider };
+  // 仅对百炼支持 Responses 的千问模型默认开启，其他兼容服务保留原有聊天接口。
+  const bailian =
+    (url.hostname.endsWith('.maas.aliyuncs.com') || /^dashscope(-intl|-us)?\.aliyuncs\.com$/.test(url.hostname)) &&
+    /^qwen(?:(?:3\.[5-8]|4)-(?:plus|max|flash)(?:-|$)|-(?:plus|flash)$)/.test(modelId);
+  const web_search =
+    provider === 'openai'
+      ? setting(env, 'OPENAI_WEB_SEARCH', 'true').trim() === 'true'
+      : setting(env, 'QWEN_WEB_SEARCH', String(bailian)).trim() === 'true';
+  return { baseUrl, modelId, piProvider, web_search };
 }
 
 /** 浏览器只接收选项和配置状态。 */
@@ -135,7 +143,22 @@ export function sandboxConfig(env: Env = process.env) {
   return {
     api_key,
     domain: `${region}.e2b.fc.aliyuncs.com`,
+    ...(env.FC_SANDBOX_OFFICE_BUNDLE && { office_bundle: env.FC_SANDBOX_OFFICE_BUNDLE }),
     template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
-    concurrency: concurrencyLimit(env, 'FC_SANDBOX_CONCURRENCY', 2),
   };
+}
+
+/**
+ * 仅允许 Worker 读取配置中逐个列出的公开站点，未配置时只核对搜索返回的来源。
+ * @param env 服务端环境变量。
+ * @returns 允许正文核验的完整域名集合。
+ */
+export function verificationHosts(env: Env = process.env) {
+  return new Set(
+    (env.WEB_VERIFY_HOSTS ?? '')
+      .toLowerCase()
+      .split(',')
+      .map((host) => host.trim())
+      .filter(Boolean),
+  );
 }

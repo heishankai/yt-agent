@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { SandboxCapacity } from './sandbox-capacity';
 import { ObjectStorage } from '@yt-agent/storage';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { workerConfig, type ModelProvider } from '@yt-agent/config';
+import { sandboxConfig, workerConfig, type ModelProvider } from '@yt-agent/config';
 import { AgentMessage, bindAttachments, stageAttachments } from '@yt-agent/database';
 import type { ToolProgress } from '@yt-agent/queue';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
@@ -51,12 +50,12 @@ interface StoredSession {
 @Injectable()
 export class SessionRunService {
   private readonly logger = new Logger(SessionRunService.name);
+  private readonly sandbox = sandboxConfig();
   private readonly userLimit = workerConfig().max_active_chats_per_user;
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly storage: ObjectStorage,
-    private readonly sandboxes: SandboxCapacity,
   ) {}
 
   /**
@@ -97,14 +96,20 @@ export class SessionRunService {
         const signal = cancellation ? AbortSignal.any([leaseSignal, cancellation]) : leaseSignal;
         signal.throwIfAborted();
         const previous = await this.loadSnapshot(session_id, prepared, signal).catch(rethrowPreparationError);
-        const attachments = has_attachments ? await this.loadAttachments(ids).catch(rethrowPreparationError) : [];
+        const attachments = has_attachments
+          ? await this.loadAttachments(ids, signal).catch(rethrowPreparationError)
+          : [];
         signal.throwIfAborted();
         onStart?.();
         const savedCount = previous?.entries.length ?? 0;
         const logFirstDelta = this.createFirstDeltaLogger(ids);
         const { sandbox, outputIds } = this.prepareSandbox(session_id, prepared, signal);
+        const history =
+          sandbox && previous
+            ? await this.historyFiles(session_id, prepared, previous).catch(rethrowPreparationError)
+            : [];
         const result = await runPromptWithSession(prompt, {
-          sandbox,
+          sandbox: sandbox && { ...sandbox, history },
           attachments,
           previous,
           provider,
@@ -174,7 +179,7 @@ export class SessionRunService {
 
   /** 仅 Worker 接触 OSS。工具只得到交付结果，数据库重试复用已上传的附件 ID。 */
   private prepareSandbox(session_id: string, owner: StoredSession, signal: AbortSignal) {
-    const options = this.sandboxes.forUser(owner);
+    const config = this.sandbox;
     const outputIds: string[] = [];
     const publish = async (name: string, content: Buffer) => {
       signal.throwIfAborted();
@@ -183,29 +188,96 @@ export class SessionRunService {
       const mime_type = 'application/octet-stream';
       await stageAttachments(this.dataSource, [{ id, session_id, name, mime_type, size: content.length, object_key }]);
       signal.throwIfAborted();
-      await this.storage.put(object_key, content, mime_type, name);
+      const { retryTransfer } = await import('@yt-agent/pi-adapter');
+      // 使用同一对象键且禁止覆盖。响应丢失时检查已写入的字节，避免创建第二份文件。
+      await retryTransfer(async () => {
+        try {
+          await this.storage.put(object_key, content, mime_type, name);
+        } catch (error) {
+          signal.throwIfAborted();
+          const failure = error as { status?: number; statusCode?: number; code?: string; cause?: { code?: string } };
+          const status = failure?.status ?? failure?.statusCode;
+          if (status ? status === 409 || status >= 500 || status === 408 : failure?.code || failure?.cause?.code) {
+            const existing = await this.storage.get(object_key, content.length + 1).catch(() => undefined);
+            if (existing?.equals(content)) return;
+          }
+          throw error;
+        }
+      }, signal);
       signal.throwIfAborted();
       outputIds.push(id);
     };
-    return { sandbox: options && { ...options, publish }, outputIds };
+    return { sandbox: config && { config, publish }, outputIds };
+  }
+
+  /**
+   * 只列出当前会话路径已绑定的文件，不把对象键、附件正文或未提交的文件发给模型。
+   * @param session_id 当前会话。
+   * @param owner 已锁定的租户和用户身份。
+   * @param snapshot 本轮开始前的会话快照。
+   * @returns 按最近消息排序的文件及延迟读取函数。
+   */
+  private async historyFiles(session_id: string, owner: StoredSession, snapshot: PiSessionSnapshot) {
+    const entries = new Map(snapshot.entries.map((entry) => [entry.id, entry]));
+    const branch = new Set<string>();
+    let id = snapshot.leaf_entry_id;
+    while (id && !branch.has(id)) {
+      const entry = entries.get(id);
+      if (!entry) break;
+      branch.add(id);
+      id = entry.parentId;
+    }
+    if (!branch.size) return [];
+    const params = [session_id, owner.tenant_id, owner.principal_id];
+    const scope = `FROM agent.message_attachments a
+      JOIN agent.messages m ON m.id=a.message_id AND m.session_id=a.session_id
+      JOIN agent.sessions s ON s.id=m.session_id
+      WHERE s.id=$1 AND s.tenant_id=$2 AND s.principal_id=$3 AND a.expires_at IS NULL`;
+    const files = await this.dataSource.query<{ id: string; name: string; size: number; role: 'user' | 'assistant' }[]>(
+      `SELECT a.id,a.name,a.size,m.role ${scope}
+       AND m.pi_entry_id=ANY($4::text[]) AND m.role IN ('user','assistant')
+       ORDER BY m.created_at DESC,m.id,a.position LIMIT 24`,
+      [...params, [...branch]],
+    );
+    return files.map(({ id, name, size, role }) => ({
+      name,
+      size,
+      role,
+      load: async (signal?: AbortSignal) => {
+        signal?.throwIfAborted();
+        const [file] = await this.dataSource.query<{ object_key: string | null; data: Buffer | null }[]>(
+          `SELECT a.object_key,a.data ${scope} AND a.id=$4`,
+          [...params, id],
+        );
+        if (!file) throw new Error('历史附件不可用');
+        const key = file.object_key;
+        if (!key && file.data) return file.data;
+        if (!key) throw new Error('历史附件缺少内容');
+        const { retryTransfer } = await import('@yt-agent/pi-adapter');
+        return retryTransfer(() => this.storage.get(key, size + 1), signal);
+      },
+    }));
   }
 
   /** 通过消息或 Pi 节点定位同一会话的附件。历史图片按需读取，兼容尚未迁移的旧行。 */
-  private async loadAttachments({
-    session_id,
-    user_message_id,
-    entryId,
-    position,
-  }: {
-    session_id: string;
-    user_message_id?: string | undefined;
-    entryId?: string;
-    position?: number;
-  }) {
+  private async loadAttachments(
+    {
+      session_id,
+      user_message_id,
+      entryId,
+      position,
+    }: {
+      session_id: string;
+      user_message_id?: string | undefined;
+      entryId?: string;
+      position?: number;
+    },
+    signal: AbortSignal,
+  ) {
     const files = await this.dataSource.query<
-      { name: string; mime_type: string; object_key: string | null; data: Buffer }[]
+      { name: string; mime_type: string; object_key: string | null; size: number; data: Buffer }[]
     >(
-      `SELECT a.name,a.mime_type,a.object_key,a.data FROM agent.message_attachments a
+      `SELECT a.name,a.mime_type,a.object_key,a.size,a.data FROM agent.message_attachments a
        JOIN agent.messages m ON m.id=a.message_id AND m.session_id=a.session_id
        WHERE m.session_id=$1 AND m.role='user' AND
          (m.id=$2 OR (m.pi_entry_id=$3 AND a.position=$4))
@@ -213,18 +285,21 @@ export class SessionRunService {
       [session_id, user_message_id, entryId, position],
     );
     if (!files.length) throw new Error('未找到会话附件');
-    return Promise.all(
-      files.map(async (file) => ({
-        name: file.name,
-        mime_type: file.mime_type,
-        data: file.object_key
-          ? await this.storage.get(file.object_key).catch(() => {
-              // OSS 错误可能包含原始请求信息，不写入任务的失败原因。
-              throw new Error('读取附件失败，请稍后重试');
-            })
-          : file.data,
-      })),
-    );
+    return files.map(({ name, mime_type, object_key, size, data }) => {
+      if (!object_key) return { name, mime_type, data };
+      const load = async () => {
+        const { retryTransfer } = await import('@yt-agent/pi-adapter');
+        const bytes = await retryTransfer(() => this.storage.get(object_key, size + 1), signal).catch(() => {
+          signal.throwIfAborted();
+          throw new Error('读取附件失败，请稍后重试');
+        });
+        if (bytes.length !== size) throw new Error('附件大小与上传记录不一致');
+        return bytes;
+      };
+      // 图片还会传给视觉模型。其余文件等沙箱创建后再从 OSS 读取。
+      let image: Promise<Buffer> | undefined;
+      return { name, mime_type, data: mime_type.startsWith('image/') ? () => (image ??= load()) : load };
+    });
   }
 
   /**
@@ -265,7 +340,7 @@ export class SessionRunService {
     const { restoreImages } = await import('@yt-agent/pi-adapter');
     await restoreImages(snapshot, async (entryId, position) => {
       signal.throwIfAborted();
-      const files = await this.loadAttachments({ session_id, entryId, position });
+      const files = await this.loadAttachments({ session_id, entryId, position }, signal);
       return files[0]!;
     });
     return snapshot;

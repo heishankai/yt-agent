@@ -1,7 +1,10 @@
 import type { sandboxConfig } from '@yt-agent/config';
+import { SourceVerifier } from '../verification.js';
+import type { HistoryFile } from './history.js';
 import { Sandbox } from 'e2b';
 
-export const sandboxCwd = '/home/user';
+import { importInputs, prepareOffice, type InputFile } from './inputs.js';
+export { sandboxCwd } from './inputs.js';
 export type PublishFile = (name: string, content: Buffer) => Promise<void>;
 
 const lifetime = 300_000;
@@ -9,40 +12,86 @@ const requestTimeoutMs = 15_000;
 
 export interface SandboxOptions {
   publish?: PublishFile;
+  history?: HistoryFile[];
   config: NonNullable<ReturnType<typeof sandboxConfig>>;
-  acquire: (ttl_ms: number) => Promise<(() => Promise<void>) | undefined>;
 }
 
 /** 每轮最多一个实例。首批并行工具共享创建请求，关闭时也等待在途创建，避免泄漏。 */
 export class TurnSandbox {
+  // 仅在本轮共享，下一条用户消息可重新检索。
+  searched = false;
+  generating = false;
+  readonly verifier = new SourceVerifier();
+  readonly searchUrls = new Set<string>();
+  readonly reports: string[] = [];
   private opening?: Promise<Sandbox>;
+  private ready?: Promise<Sandbox>;
+  private office?: Promise<void>;
   private closing?: Promise<void>;
-  private release?: () => Promise<void>;
 
-  constructor(private readonly options: SandboxOptions) {}
+  constructor(
+    private readonly options: SandboxOptions,
+    private readonly inputs: InputFile[] = [],
+  ) {}
+
+  get history() {
+    return this.options.history ?? [];
+  }
+
+  get closed() {
+    return !!this.closing;
+  }
 
   get publish() {
     return this.options.publish;
   }
 
+  // 有 Office 或 PDF 附件时自动准备，其他任务按需加载，避免每轮都传依赖包。
+  get officeOnDemand() {
+    return (
+      !!this.options.config.office_bundle && !this.inputs.some((file) => file.mime_type.startsWith('application/'))
+    );
+  }
+
   async get(signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    if (this.closing) throw new Error('本轮云沙箱已关闭');
-    const sandbox = await (this.opening ??= this.open());
-    signal?.throwIfAborted();
-    if (this.closing) throw new Error('本轮云沙箱已关闭');
+    this.checkOpen(signal);
+    const sandbox = await (this.ready ??= this.prepare(signal));
+    this.checkOpen(signal);
     return sandbox;
   }
 
-  private async open() {
-    const { config, acquire } = this.options;
-    const release = await acquire(lifetime + requestTimeoutMs * 2).catch(() => {
-      throw new Error('无法申请云沙箱名额，请稍后重试');
-    });
-    if (!release) throw new Error('云沙箱繁忙，请稍后重试');
-    this.release = release;
+  private checkOpen(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (this.closing) throw new Error('本轮云沙箱已关闭');
+  }
 
+  private async prepare(signal?: AbortSignal) {
+    // 先登记创建请求再调用 SDK，确保创建期间同步触发取消也能等到实例并销毁。
+    this.opening = Promise.resolve().then(() => {
+      this.checkOpen(signal);
+      return this.open();
+    });
+    const sandbox = await this.opening;
+    this.checkOpen(signal);
+    await importInputs(sandbox, this.inputs, signal).catch(() => {
+      signal?.throwIfAborted();
+      throw new Error('无法将本轮附件导入沙箱，请重新发送');
+    });
+    if (!this.officeOnDemand) await this.installOffice(sandbox, signal);
+    return sandbox;
+  }
+
+  installOffice(sandbox: Sandbox, signal?: AbortSignal) {
+    const { office_bundle } = this.options.config;
+    if (!office_bundle) return;
+    return (this.office ??= prepareOffice(sandbox, office_bundle, signal).catch(() => {
+      signal?.throwIfAborted();
+      throw new Error('沙箱办公环境初始化失败，请检查依赖包');
+    }));
+  }
+
+  private async open() {
+    const { config } = this.options;
     // 不传 Worker 的环境、文件或凭证。创建请求不随工具中断，取得实例 ID 后才能主动销毁。
     return Sandbox.create(config.template, {
       apiKey: config.api_key,
@@ -68,10 +117,9 @@ export class TurnSandbox {
     const sandbox = await this.opening?.catch(() => undefined);
     try {
       await sandbox?.kill({ requestTimeoutMs: 5000 });
-      await this.release?.();
     } catch {
-      // 销毁未确认时保留名额至自动过期，清理失败不能导致已完成的模型请求重放。
-      console.warn('云沙箱或并发名额释放失败，等待自动回收');
+      // 清理失败不能导致已完成的模型请求重放。
+      console.warn('云沙箱销毁失败，等待自动回收');
     }
   }
 }

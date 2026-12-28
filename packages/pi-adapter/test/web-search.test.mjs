@@ -1,0 +1,330 @@
+import dns from 'node:dns/promises';
+import https from 'node:https';
+import { Readable } from 'node:stream';
+import { createHash } from 'node:crypto';
+import { Sandbox } from 'e2b';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { sandboxConfig } from '@yt-agent/config';
+import { runPromptWithSession } from '../dist/index.js';
+
+/**
+ * 通过真实 Pi 会话请求本地 Responses 流，记录每轮最终请求。
+ * @param t 测试上下文。
+ * @param replies 按请求顺序准备的流式事件。
+ * @returns 收到的请求体。
+ */
+async function mockResponses(t, replies) {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end(replies[requests.length - 1].map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  process.env.OPENAI_BASE_URL = 'http://127.0.0.1:' + server.address().port + '/v1';
+  process.env.OPENAI_API_KEY = 'test';
+  delete process.env.OPENAI_MODAL;
+  delete process.env.OPENAI_WEB_SEARCH;
+  return requests;
+}
+
+/**
+ * 构造可选搜索及文本事件。
+ * @param text 回复正文。
+ * @param status 搜索结果状态。
+ * @param annotations 网页引用。
+ * @returns 模拟的原生事件列表。
+ */
+function reply(text, status, annotations = []) {
+  const call = { type: 'web_search_call', id: 'ws_test', status };
+  const message = {
+    id: 'msg_test',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text, annotations }],
+  };
+  const output_index = status ? 1 : 0;
+  const events = [];
+  if (status) {
+    events.push(
+      { type: 'response.output_item.added', output_index: 0, item: { ...call, status: 'in_progress' } },
+      { type: 'response.web_search_call.searching', item_id: call.id, output_index: 0 },
+      { type: 'response.output_item.done', output_index: 0, item: call },
+    );
+  }
+  return [
+    ...events,
+    { type: 'response.output_item.added', output_index, item: { ...message, content: [] } },
+    { type: 'response.output_text.delta', output_index, delta: text },
+    ...annotations.map((annotation) => ({ type: 'response.output_text.annotation.added', output_index, annotation })),
+    { type: 'response.output_item.done', output_index, item: message },
+    { type: 'response.completed', response: { id: 'resp_test', status: 'completed', output: [message] } },
+  ];
+}
+
+test('原生搜索与沙箱共存，去重进度和引用，保存的来源能用于续聊', async (t) => {
+  const source = { type: 'url_citation', url: 'https://example.org/news', title: '公告' };
+  const requests = await mockResponses(t, [
+    reply('详见[官网](https://example.org/home)', 'completed', [
+      source,
+      source,
+      { ...source, url: 'https://example.org/home' },
+      { ...source, url: 'javascript:alert(1)' },
+      { ...source, url: 'https://user:secret@example.org/' },
+      { ...source, url: 'https://example.org/a(b)', title: '来源](javascript:alert(1))' },
+    ]),
+    reply('你好'),
+  ]);
+  const tools = [];
+  const create = t.mock.method(Sandbox, 'create', async () => {
+    throw new Error('意外创建沙箱');
+  });
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'local' }) };
+  const options = { provider: 'openai', sandbox, onTool: (tool) => tools.push(tool) };
+  const result = await runPromptWithSession('查最近的公告', options);
+  assert.deepEqual(
+    requests[0].tools.filter((tool) => tool.type === 'web_search'),
+    [{ type: 'web_search' }],
+  );
+  assert.equal(requests[0].tool_choice, undefined);
+  assert.match(JSON.stringify(requests[0].input), /公开网页检索/);
+  assert.match(JSON.stringify(requests[0]), /get_current_time/);
+  assert.match(JSON.stringify(requests[0]), /bash/);
+  assert.equal(create.mock.callCount(), 0);
+  assert.deepEqual(
+    tools,
+    ['running', 'completed'].map((status) => ({ tool_call_id: 'ws_test', label: '联网搜索', status })),
+  );
+  assert.equal(result.text.split('https://example.org/news').length, 2);
+  assert.equal(result.text.split('https://example.org/home').length, 2);
+  assert.match(result.text, /\[公告\]\(https:\/\/example.org\/news\)/);
+  assert.match(result.text, /a%28b%29/);
+  assert.doesNotMatch(result.text, /\]\(javascript:|secret/);
+  const next = await runPromptWithSession('你好', { ...options, previous: result.snapshot });
+  assert.match(JSON.stringify(requests[1].input), /example.org\/news/);
+  assert.equal(next.text, '你好');
+  assert.equal(tools.length, 2);
+});
+
+test('搜索失败时只显示失败进度，不伪造来源', async (t) => {
+  await mockResponses(t, [reply('检索失败', 'failed')]);
+  const statuses = [];
+  const result = await runPromptWithSession('联网查询', { provider: 'openai', onTool: (t) => statuses.push(t.status) });
+  assert.deepEqual(statuses, ['running', 'failed']);
+  assert.equal(result.text, '检索失败');
+});
+
+test('关闭搜索时不注入托管工具和检索提示词', async (t) => {
+  const requests = await mockResponses(t, [reply('你好')]);
+  process.env.OPENAI_WEB_SEARCH = 'false';
+  await runPromptWithSession('你好', { provider: 'openai' });
+  assert.doesNotMatch(JSON.stringify(requests[0]), /web_search|公开网页检索/);
+});
+
+test('千问通过百炼 Responses 搜索，区分检索结果和正文引用，普通续聊不重复搜索', async (t) => {
+  const events = reply('已查询公告。', 'completed');
+  const call = events.find((event) => event.type === 'response.output_item.done').item;
+  call.action = {
+    type: 'search',
+    sources: [
+      { type: 'url', url: 'https://example.org/news' },
+      { type: 'url', url: 'https://example.org/news' },
+      { type: 'url', url: 'javascript:alert(1)' },
+    ],
+  };
+  events.at(-1).response.output.unshift(call);
+  const linked = reply('公告原文 https://example.org/notice', 'completed');
+  linked.at(-1).response.output.unshift(call);
+  const requests = await mockResponses(t, [events, reply('好的'), linked]);
+  process.env.BASE_URL = process.env.OPENAI_BASE_URL;
+  process.env.MODAL = 'qwen3.7-plus';
+  process.env.API_KEY = 'test';
+  process.env.QWEN_WEB_SEARCH = 'true';
+  process.env.OPENAI_WEB_SEARCH = 'false';
+  const progress = [];
+  const options = { provider: 'qwen', onTool: (tool) => progress.push(tool.status) };
+  const first = await runPromptWithSession('查最近的公告', options);
+  assert.equal(requests[0].model, 'qwen3.7-plus');
+  assert.ok(requests[0].input);
+  assert.equal(requests[0].tools.filter((tool) => tool.type === 'web_search').length, 1);
+  assert.equal(requests[0].tool_choice, undefined);
+  assert.match(first.text, /相关搜索结果/);
+  assert.equal(first.text.split('https://example.org/news').length, 2);
+  assert.doesNotMatch(first.text, /javascript:|参考来源/);
+  assert.deepEqual(progress, ['running', 'completed']);
+  const next = await runPromptWithSession('谢谢', { ...options, previous: first.snapshot });
+  assert.equal(next.text, '好的');
+  assert.ok(JSON.stringify(requests[1].input).includes('https://example.org/news'));
+  assert.equal(progress.length, 2);
+  const last = await runPromptWithSession('给个链接', { ...options, previous: next.snapshot });
+  assert.ok(last.text.startsWith('公告原文 https://example.org/notice'));
+  assert.match(last.text, /未匹配本轮检索/);
+});
+
+test('联网制表只沿用本轮来源，流式消息和持久化回复都与交付文件一致', async (t) => {
+  const url = 'https://example.org/danyang';
+  const events = reply('', 'completed', [{ type: 'url_citation', url }]);
+  const call = {
+    type: 'function_call',
+    name: 'publish_file',
+    call_id: 'call_sheet',
+    id: 'fc_sheet',
+    arguments: JSON.stringify({ name: '公告.xlsx' }),
+    status: 'completed',
+  };
+  events.splice(
+    -1,
+    0,
+    { type: 'response.output_item.added', output_index: 2, item: { ...call, arguments: '', status: 'in_progress' } },
+    { type: 'response.output_item.done', output_index: 2, item: call },
+  );
+  events.at(-1).response.output.push(call);
+  const requests = await mockResponses(t, [events, reply('陕西 https://example.org/wrong'), reply('下一轮')]);
+  const data = Buffer.from('workbook');
+  const receipt = {
+    digest: createHash('sha256').update(data).digest('hex'),
+    rows: [
+      [
+        ['名称', null],
+        ['来源', null],
+      ],
+      [
+        ['丹阳', null],
+        ['公告', url],
+      ],
+    ],
+  };
+  t.mock.method(Sandbox, 'create', async () => ({
+    files: {
+      getInfo: async () => ({ size: data.length, type: 'file' }),
+      read: async () => new Blob([data]).stream(),
+    },
+    commands: { run: async () => ({ stdout: JSON.stringify(receipt) }) },
+    kill: async () => true,
+  }));
+  const publish = t.mock.fn(async () => {});
+  const sandbox = {
+    config: sandboxConfig({ FC_SANDBOX_API_KEY: 'local' }),
+    publish,
+  };
+  const deltas = [];
+  const result = await runPromptWithSession('联网查公告生成 Excel', {
+    provider: 'openai',
+    sandbox,
+    onTextDelta: (t) => deltas.push(t),
+  });
+  assert.equal(publish.mock.callCount(), 1);
+  assert.deepEqual(publish.mock.calls[0].arguments, ['公告.xlsx', data]);
+  assert.ok(requests[0].include.includes('web_search_call.action.sources'));
+  assert.ok(JSON.stringify(requests[1].input).includes(url));
+  assert.ok(!requests[1].tools.some((tool) => tool.type === 'web_search'));
+  assert.match(result.text, /丹阳/);
+  assert.ok(result.text.includes(url));
+  assert.doesNotMatch(result.text, /陕西|wrong/);
+  assert.equal(deltas.join(''), result.text);
+  assert.equal(result.snapshot.entries.at(-1).message.content[0].text, result.text);
+  await runPromptWithSession('继续搜索', { provider: 'openai', sandbox, previous: result.snapshot });
+  assert.ok(requests[2].tools.some((tool) => tool.type === 'web_search'));
+});
+
+test('工具路由尊重离线要求、普通时间问题和联网制表混合任务', async (t) => {
+  const requests = await mockResponses(t, [reply('已处理'), reply('已处理'), reply('已处理'), reply('已处理')]);
+  const create = t.mock.method(Sandbox, 'create', async () => {
+    throw new Error('意外创建沙箱');
+  });
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }) };
+  for (const p of ['不要联网，帮我查询最新价格', '帮我导出 Excel 文件', '现在几点了？', '请联网查最新公告生成 Excel']) {
+    await runPromptWithSession(p, { provider: 'openai', sandbox });
+  }
+  for (const req of requests.slice(0, 3)) assert.ok(!req.tools?.some((x) => x.type === 'web_search'));
+  const getTools = (req) => [...(req.tools ?? []), ...req.input.flatMap((item) => item.tools ?? [])];
+  assert.deepEqual(
+    getTools(requests[2]).map((x) => x.name),
+    ['get_current_time'],
+  );
+  assert.ok(requests[3].tools.some((x) => x.type === 'web_search'));
+  assert.ok(getTools(requests[3]).some((x) => x.name === 'bash'));
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('仅对允许的公开来源核对正文，区分发布日期和截止日，忽略脚本、私网、跳转', async (t) => {
+  const source = { type: 'url_citation', url: 'https://example.org/bid', title: '公告' };
+  const samples = Array.from({ length: 4 }, () =>
+    reply('《运输招标公告》发布日期 2026-12-01，报名截止时间 2026-12-20', 'completed', [source]),
+  );
+  await mockResponses(t, samples);
+  const before = process.env.WEB_VERIFY_HOSTS;
+  t.after(() => {
+    if (before === undefined) delete process.env.WEB_VERIFY_HOSTS;
+    else process.env.WEB_VERIFY_HOSTS = before;
+  });
+  process.env.WEB_VERIFY_HOSTS = 'allowed.example.org';
+  let address = '8.8.8.8';
+  const lookup = t.mock.method(dns, 'lookup', async () => [{ address, family: 4 }]);
+  let status = 200;
+  const get = t.mock.method(https, 'get', (url, options, callback) => {
+    assert.equal(url.hostname, 'example.org');
+    assert.equal(options.agent, false);
+    options.lookup(url.hostname, {}, (error, ip) => assert.equal(ip, address));
+    const html =
+      '<body>运输招标公告 发布日期：2026年12月1日<script>报名截止时间：2026-12-20</script>报名截止时间：2026-12-18</body>';
+    const stream = Object.assign(Readable.from([Buffer.from(html)]), {
+      headers: { 'content-type': 'text/html' },
+      statusCode: status,
+    });
+    callback(stream);
+    return stream;
+  });
+  const ask = async () => (await runPromptWithSession('查询公告', { provider: 'openai' })).text;
+  assert.match(await ask(), /正文未核实/);
+  assert.equal(lookup.mock.callCount(), 0);
+  process.env.WEB_VERIFY_HOSTS = 'example.org';
+  const result = await ask();
+  assert.match(result, /正文匹配发布日期、标题/);
+  assert.match(result, /未核实截止时间/);
+  status = 302;
+  assert.match(await ask(), /未获取可读正文/);
+  address = '127.0.0.1';
+  assert.match(await ask(), /未获取可读正文/);
+  assert.equal(get.mock.callCount(), 2);
+});
+
+test('连续工具错误后移除托管和本地工具，允许模型说明结果', async (t) => {
+  const attempts = [0, 1, 2].map((i) => {
+    const events = reply('');
+    const item = {
+      type: 'function_call',
+      name: 'publish_file',
+      id: 'fc_' + i,
+      call_id: 'call_' + i,
+      arguments: JSON.stringify({ name: '../invalid.csv' }),
+      status: 'completed',
+    };
+    events.splice(
+      -1,
+      0,
+      { type: 'response.output_item.added', output_index: 1, item: { ...item, arguments: '', status: 'in_progress' } },
+      { type: 'response.output_item.done', output_index: 1, item },
+    );
+    events.at(-1).response.output.push(item);
+    return events;
+  });
+  const requests = await mockResponses(t, [...attempts, reply('交付失败')]);
+  const create = t.mock.method(Sandbox, 'create', async () => {
+    throw new Error('意外创建沙箱');
+  });
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }), publish: t.mock.fn() };
+  const result = await runPromptWithSession('生成文件', { provider: 'openai', sandbox });
+  assert.equal(result.text, '交付失败');
+  assert.equal(requests.length, 4);
+  assert.equal(requests[3].tools, undefined);
+  assert.ok(!requests[3].input.some((item) => item.type === 'additional_tools'));
+  assert.match(JSON.stringify(requests[3].input), /本轮工具已停止/);
+  assert.equal(create.mock.callCount(), 0);
+});

@@ -90,6 +90,30 @@ test('同名工具按调用更新，正文到达后保留进度，重试和结�
   await expect(status).toHaveCount(0);
 });
 
+test('多次联网搜索只显示一行，更新次数并保留失败信息和其他工具', async ({ page }) => {
+  const { emit } = await startReply(page);
+  const history = page.getByLabel('聊天记录');
+  const status = history.getByRole('status');
+  const first = { tool_call_id: 'a', label: '联网搜索', status: 'completed' } as const;
+  const second = { ...first, tool_call_id: 'b' };
+  await emit();
+  await emit('', [first, { ...second, status: 'running' }]);
+  await expect(status).toHaveText('正在联网搜索…');
+  await emit('', [second, first]);
+  await expect(status).toHaveText('已联网搜索 2 次');
+  await expect(history.getByText(/工具调用/)).toHaveCount(0);
+  await expect(status.locator('.anticon-global')).toHaveCount(1);
+  await expect(status.locator('.anticon-check-circle')).toHaveCount(0);
+  await emit('', [{ ...first, tool_call_id: 'c', status: 'failed' }]);
+  await expect(status).toHaveText('已联网搜索 3 次，其中 1 次失败');
+  await emit('', [{ ...first, tool_call_id: 'time', label: '查询当前时间' }]);
+  await expect(status).toContainText('已查询当前时间');
+  await expect(status).toContainText('已联网搜索 3 次');
+  await emit();
+  await emit('', [{ ...first, status: 'failed' }]);
+  await expect(status).toHaveText('联网搜索失败');
+});
+
 test('重试和空白片段保留思考提示，切换会话不串台，停止后移除', async ({ page }) => {
   let stops = 0;
   await page.route(base + '/typing/runs/42/cancel', (route) => {
