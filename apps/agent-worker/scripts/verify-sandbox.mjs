@@ -6,13 +6,32 @@ import { sandboxConfig } from '@yt-agent/config';
 const config = sandboxConfig();
 if (!config) throw new Error('请先配置 FC_SANDBOX_API_KEY');
 
-const attachments = [{ name: '运费.csv', mime_type: 'text/csv', data: Buffer.from('运费\n100\n150\n') }];
-await withPiSession({ sandbox: { config }, attachments }, async (session) => {
+const skills = process.argv.includes('--skills');
+const csvData = skills ? '省份,运费\n江苏,10.01\n浙江,15\n江苏,10\n' : '运费\n100\n150\n';
+const attachments = [{ name: '运费.csv', mime_type: 'text/csv', data: Buffer.from(csvData) }];
+const outputs = new Map();
+const publish = async (name, bytes) => outputs.set(name, bytes.toString('utf8'));
+await withPiSession({ sandbox: { config, publish }, attachments }, async (session) => {
   const call = async (name, args) => {
     const result = await session.getToolDefinition(name).execute('smoke', args);
     if (result.isError) throw new Error(`沙箱工具 ${name} 执行失败`);
     return result.content[0].text;
   };
+  if (skills) {
+    const dir = '/home/user/skills/freight-summary';
+    assert.ok(session.systemPrompt.includes(dir + '/SKILL.md'));
+    assert.match(await call('read', { path: dir + '/SKILL.md' }), /scripts\/summary.py/);
+    assert.match(await call('read', { path: dir + '/references/metrics.md' }), /四舍五入/);
+    const summary = await call('bash', { command: 'python3 ' + dir + '/scripts/summary.py inputs/1.csv' });
+    assert.match(summary, /共 3 单，总运费 35.01 元/);
+    await call('publish_file', { name: '运费汇总.csv' });
+    assert.equal(
+      outputs.get('运费汇总.csv'),
+      '\uFEFF省份,订单数,总运费,平均运费\r\n江苏,2,20.01,10.01\r\n浙江,1,15.00,15.00\r\n',
+    );
+    console.log('技能验证通过，脚本和模板已同步，回读 CSV 共 3 单、35.01 元。');
+    return;
+  }
   const path = 'data/costs.txt';
   const csv = await call('read', { path: 'inputs/1.csv' });
   assert.match(csv, /^运费\n100\n150/);
@@ -43,4 +62,4 @@ PY`,
     console.log('Office、PDF、中文字体和 Excel 读写验证通过。');
   }
 });
-console.log('FC 沙箱验证通过，Pi 写入、编辑、计算、读回合计 300。');
+if (!skills) console.log('FC 沙箱验证通过，Pi 写入、编辑、计算、读回合计 300。');

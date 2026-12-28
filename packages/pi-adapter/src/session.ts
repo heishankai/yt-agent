@@ -94,8 +94,13 @@ export async function createPiSession(
     cwd,
     agentDir,
     settingsManager,
+    noSkills: true,
+    skillsOverride: (empty) => sandbox?.skills.resources ?? empty,
     systemPromptOverride: () => systemPrompt(sandbox),
-    extensionFactories: [webSearchExtension(onTool, sandbox, !!config?.web_search)],
+    extensionFactories: [
+      ...(sandbox ? [sandbox.skills.extension] : []),
+      webSearchExtension(onTool, sandbox, !!config?.web_search),
+    ],
   });
   await resourceLoader.reload();
 

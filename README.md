@@ -50,6 +50,15 @@ pnpm --filter @yt-agent/agent-worker migrate:attachments
 - 多人使用需要服务端提供独立身份。开发页面共用 `DEV_TENANT_ID` 与 `DEV_PRINCIPAL_ID`，不同浏览器会共享聊天和附件。生产模式不接受该开发身份。接入真实登录前请勿对多人开放。
   -扫描件的 OCR、加密文件和旧版 XLS、DOC、PPT 暂不支持。
 
+### Pi Skills
+
+配置 FC 后可随消息上传订单 CSV（UTF-8，含「省份」「运费」两列），询问「按省份统计订单数、总运费和平均运费，提供 CSV 下载」。Pi 会向模型列出可用技能，由模型按需读取。也可在消息开头指定技能，示例为 `/skill:freight-summary 按省份汇总并提供下载`。
+
+- 内置技能位于 `packages/pi-adapter/skills/<name>/SKILL.md`，使用 Pi 的 `name`、`description` 和可选的 `disable-model-invocation: true`（仅手动调用）。名称与目录一致，例如 `freight-summary`。只发布已审查的技能，工具权限由服务端白名单决定。
+- Pi 的 `read` 通过 `/home/user/skills/<name>/` 读取说明与 `references/` 参考资料，不创建沙箱。显式命令通过 Pi 输入扩展从同一份清单加载。新一轮需重新读取或指定技能。
+- 读取技能说明后，下一次 `bash` 执行前按需同步该技能的 `scripts/` 与 `assets/` 到同名沙箱目录。仅使用普通文件，文件名使用字母、汉字、数字、连字符、下划线和扩展名。脚本只在 FC 执行，成品仍由 `publish_file` 交付。
+- 新增技能后重新构建并重启 Worker。普通测试使用模拟模型和沙箱。手动执行 `node --env-file=.env --env-file=.env.worker apps/agent-worker/scripts/verify-sandbox.mjs --skills` 会创建一个计费实例，使用模拟 CSV 验证真实工具链，结果只回读到内存。
+
 ### 沙箱模板与办公环境
 
 `packages/pi-adapter/sandbox-template` 负责构建、发布和验证沙箱模板。`packages/pi-adapter/src/sandbox` 负责在对话中创建和销毁沙箱实例、执行工具及交付文件。

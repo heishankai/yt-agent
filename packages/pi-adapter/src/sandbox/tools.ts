@@ -9,20 +9,25 @@ import {
   type BashOperations,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
-import { CommandExitError, FileNotFoundError, TimeoutError, type Sandbox } from 'e2b';
+import { CommandExitError, FileNotFoundError, TimeoutError } from 'e2b';
 import { homedir } from 'node:os';
 import { Type, type TSchema } from 'typebox';
+import { skillRoot } from '../skills.js';
 import { historyTool } from './history.js';
 import { retryTransfer } from './retry.js';
 import { publishTool } from './publish.js';
 import { sandboxCwd as cwd, type TurnSandbox } from './fc.js';
 
 /** 工具只读写沙箱里的小型文本文件。大文件交给沙箱内的程序处理。 */
-function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
+function fileOperations(turn: TurnSandbox, signal?: AbortSignal) {
   // Pi 把 ~ 展开为宿主机的 home，传给 SDK 之前映射回远端用户目录。
   const home = homedir();
   const remote = (path: string) =>
     path === home || path.startsWith(home + '/') ? cwd + path.slice(home.length) : path;
+  const writable = (path: string) => {
+    if (remote(path).startsWith(skillRoot)) throw new ToolError('内置技能只读');
+    return turn.get(signal);
+  };
   const safe = async <T>(request: () => Promise<T>) => {
     try {
       return await request();
@@ -36,11 +41,15 @@ function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
   const options = signal ? { signal } : {};
   return {
     async access(path: string) {
+      if (remote(path).startsWith(skillRoot)) return;
+      const sandbox = await turn.get(signal);
       if (!(await safe(() => retryTransfer(() => sandbox.files.exists(remote(path), options), signal)))) {
         throw Object.assign(new Error('文件不存在'), { code: 'ENOENT' });
       }
     },
     async readFile(path: string) {
+      if (remote(path).startsWith(skillRoot)) return turn.skills.read(remote(path));
+      const sandbox = await turn.get(signal);
       return safe(() =>
         retryTransfer(async () => {
           const data = await sandbox.files.read(remote(path), { ...options, format: 'stream' });
@@ -57,9 +66,11 @@ function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
       );
     },
     async mkdir(path: string) {
+      const sandbox = await writable(path);
       await safe(() => sandbox.files.makeDir(remote(path), options));
     },
     async writeFile(path: string, content: string) {
+      const sandbox = await writable(path);
       await safe(() => sandbox.files.write(remote(path), content, options));
     },
   };
@@ -67,11 +78,14 @@ function fileOperations(sandbox: Sandbox, signal?: AbortSignal) {
 
 class ToolError extends Error {}
 
-function bashOperations(sandbox: Sandbox, turn: TurnSandbox): BashOperations {
+function bashOperations(turn: TurnSandbox): BashOperations {
   return {
     async exec(command, cwd, { onData, signal, timeout }) {
       const seconds = Math.min(timeout ?? 60, 120);
       if (seconds <= 0) throw new ToolError('超时时间须大于零');
+      const sandbox = await turn.get(signal);
+      await turn.skills.sync(sandbox, signal);
+      signal?.throwIfAborted();
       const deadline = AbortSignal.timeout(Math.ceil(seconds * 1000));
       const overflow = new AbortController();
       const combined = AbortSignal.any([deadline, overflow.signal, ...(signal ? [signal] : [])]);
@@ -128,20 +142,19 @@ function officeTool(turn: TurnSandbox) {
 export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
   function remote<P extends TSchema, D, S>(
     label: string,
-    definition: ToolDefinition<P, D, S>,
-    create: (sandbox: Sandbox, signal?: AbortSignal) => ToolDefinition<P, D, S>,
-    description = definition.description,
+    create: (signal?: AbortSignal) => ToolDefinition<P, D, S>,
+    description?: string,
   ) {
+    const definition = create();
     // Pi 的终端编辑预览会读取本机文件。服务端只保留参数处理和远程执行。
     delete definition.renderCall;
     return defineTool<P, D, S>({
       ...definition,
-      description,
+      description: description ?? definition.description,
       label,
       async execute(id, args, signal, update, ctx) {
-        const sandbox = await turn.get(signal);
         const context = Object.create(ctx ?? null, { cwd: { value: cwd } });
-        return create(sandbox, signal).execute(id, args, signal, update, context);
+        return create(signal).execute(id, args, signal, update, context);
       },
     });
   }
@@ -152,22 +165,15 @@ export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
     ...(turn.publish ? [publishTool(turn, turn.publish)] : []),
     remote(
       '执行代码',
-      createBashToolDefinition(cwd, { exposeSessionEnvironment: false }),
-      (sandbox) =>
-        createBashToolDefinition(cwd, { operations: bashOperations(sandbox, turn), exposeSessionEnvironment: false }),
+      () => createBashToolDefinition(cwd, { operations: bashOperations(turn), exposeSessionEnvironment: false }),
       `在云沙箱执行 bash，可调用 python3。默认超时 60 秒，最长 120 秒。超时或输出超过 ${DEFAULT_MAX_LINES} 行或 ${DEFAULT_MAX_BYTES / 1024} KiB 会关闭本轮沙箱。`,
     ),
     remote(
       '读取文件',
-      createReadToolDefinition(cwd),
-      (sandbox, signal) => createReadToolDefinition(cwd, { operations: fileOperations(sandbox, signal) }),
-      '读取沙箱内不超过 1 MiB 的文本文件，可用 offset 和 limit 分段。大文件或二进制文件请用 bash 处理。',
+      (signal) => createReadToolDefinition(cwd, { operations: fileOperations(turn, signal) }),
+      '读取内置技能说明或沙箱内不超过 1 MiB 的文本文件，可用 offset 和 limit 分段。',
     ),
-    remote('写入文件', createWriteToolDefinition(cwd), (sandbox, signal) =>
-      createWriteToolDefinition(cwd, { operations: fileOperations(sandbox, signal) }),
-    ),
-    remote('编辑文件', createEditToolDefinition(cwd), (sandbox, signal) =>
-      createEditToolDefinition(cwd, { operations: fileOperations(sandbox, signal) }),
-    ),
+    remote('写入文件', (signal) => createWriteToolDefinition(cwd, { operations: fileOperations(turn, signal) })),
+    remote('编辑文件', (signal) => createEditToolDefinition(cwd, { operations: fileOperations(turn, signal) })),
   ];
 }

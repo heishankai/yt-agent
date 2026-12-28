@@ -22,7 +22,7 @@ export function inputPath(name: string, index: number) {
   return `${sandboxCwd}/inputs/${index + 1}${ext}`;
 }
 
-/** 路径只取自 inputPath 或固定依赖包路径。分块限制单次请求体和并发内存。 */
+/** 路径只取自 inputPath、内置技能清单或固定依赖包路径。分块限制单次请求体和并发内存。 */
 export async function writeFile(box: Sandbox, path: string, data: Blob | Buffer, signal?: AbortSignal) {
   const size = Buffer.isBuffer(data) ? data.length : data.size;
   const chunk = 8 * 1024 * 1024;

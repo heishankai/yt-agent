@@ -1,7 +1,7 @@
 import { SourceVerifier } from './verification.js';
 import { routeTools } from './tools/route.js';
 import { contentText } from '@earendil-works/pi-ai';
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { parseSkillBlock, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import type { ToolProgress } from '@yt-agent/types';
 import type { TurnSandbox } from './sandbox/fc.js';
 
@@ -107,7 +107,8 @@ export function webSearchExtension(
 
     pi.on('before_agent_start', (event, { model }) => {
       if (event.messageType !== 'user') return;
-      const [prompt = '', documents] = event.prompt.split('\n\n以下是本轮附件资料，', 2);
+      const request = parseSkillBlock(event.prompt)?.userMessage ?? event.prompt;
+      const [prompt = '', documents] = request.split(/(?:^|\n\n)以下是本轮附件资料，/, 2);
       const plan = routeTools(prompt, !!documents || !!event.images?.length, !!turn?.history.length);
       web = enabled && plan.web && model?.api === 'openai-responses';
       if (plan.time) pi.setActiveTools(['get_current_time']);

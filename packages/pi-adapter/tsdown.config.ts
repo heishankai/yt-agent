@@ -6,6 +6,7 @@ export default defineConfig({
   fixedExtension: false,
   dts: true,
   clean: true,
+  copy: ['skills'],
   loader: {
     '.md': 'text',
     '.py': 'text',

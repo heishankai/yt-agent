@@ -121,17 +121,25 @@ test('超量输出终止实例，禁止续用或重复销毁', async (t) => {
   assert.equal(box.kill.mock.callCount(), 1);
 });
 
-test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调返回状态', async (t) => {
-  const { sandbox, box } = fixture(t);
+async function scriptedModel(t, ...calls) {
   const messages = [];
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     messages.push(JSON.parse(body));
-    const call = { index: 0, id: 'run', type: 'function', function: { name: 'bash', arguments: '{"command":"pwd"}' } };
-    const first = messages.length === 1;
-    const delta = { role: 'assistant', ...(first ? { tool_calls: [call] } : { content: '完成' }) };
-    const response = { choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }] };
+    const next = calls[messages.length - 1];
+    const delta = { role: 'assistant' };
+    if (next) {
+      delta.tool_calls = [
+        {
+          index: 0,
+          id: 'run' + messages.length,
+          type: 'function',
+          function: { name: next.name, arguments: JSON.stringify(next.args) },
+        },
+      ];
+    } else delta.content = '完成';
+    const response = { choices: [{ index: 0, delta, finish_reason: next ? 'tool_calls' : 'stop' }] };
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     res.end(`data: ${JSON.stringify(response)}\n\ndata: [DONE]\n\n`);
   });
@@ -142,6 +150,12 @@ test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调�
     server.close();
   });
   process.env.BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
+  return messages;
+}
+
+test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调返回状态', async (t) => {
+  const { sandbox, box } = fixture(t);
+  const messages = await scriptedModel(t, { name: 'bash', args: { command: 'pwd' } });
   const progress = [];
   const result = await runPromptWithSession('验证远程执行', {
     provider: 'qwen',
@@ -164,6 +178,7 @@ test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调�
 test('未配密钥只提供时间工具，不启用 Pi 默认的本机工具', async () => {
   await withPiSession({ provider: 'qwen' }, async (session) => {
     assert.deepEqual(session.getActiveToolNames(), ['get_current_time']);
+    assert.doesNotMatch(session.systemPrompt, /freight-summary/);
   });
 });
 
@@ -453,4 +468,97 @@ test('退避期间取消不会继续访问文件', async (t) => {
   setImmediate(() => controller.abort());
   await assert.rejects(pending, { name: 'AbortError' });
   assert.equal(operation.mock.callCount(), 1);
+});
+
+const skill = '/home/user/skills/freight-summary';
+const manifest = skill + '/SKILL.md';
+const script = skill + '/scripts/summary.py';
+
+test('Pi 只展示技能索引，分段读取说明、参考资料和拒绝越权都不创建实例', async (t) => {
+  const { run, create } = fixture(t);
+  await run(async (call, session) => {
+    assert.ok(session.systemPrompt.includes(manifest));
+    assert.doesNotMatch(session.systemPrompt, /scripts\/summary.py|pi-adapter\/skills/);
+    const read = (path) => call('read', { path });
+    assert.match((await read(manifest)).content[0].text, /scripts\/summary.py/);
+    const part = await call('read', { path: 'skills/freight-summary/references/metrics.md', limit: 1 });
+    assert.match(part.content[0].text, /^# 数据口径/);
+    assert.doesNotMatch(part.content[0].text, /UTF-8/);
+    await assert.rejects(read(skill + '/.env'), /技能文件不可用/);
+    await assert.rejects(read(skill + '/../other/SKILL.md'), /技能文件不可用/);
+    await assert.rejects(call('write', { path: manifest, content: 'replacement' }), /只读/);
+  });
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('技能仅在本轮首次执行时同步脚本与模板，并行命令共用一份资源', async (t) => {
+  const { run, box, files, create } = fixture(t);
+  const writes = t.mock.method(box.files, 'write');
+  await run(async (call) => {
+    await call('bash', { command: 'pwd' });
+    assert.equal(files.size, 0);
+    await call('read', { path: manifest });
+    assert.equal(files.size, 0);
+    await Promise.all([1, 2].map(() => call('bash', { command: 'pwd' })));
+    assert.equal(writes.mock.callCount(), 2);
+    assert.deepEqual([...files.keys()].sort(), [skill + '/assets/columns.json', script]);
+    assert.match(Buffer.from(files.get(script)).toString(), /csv.DictReader/);
+  });
+  files.clear();
+  await run((call) => call('bash', { command: 'pwd' }));
+  assert.equal(files.size, 0);
+  assert.equal(create.mock.callCount(), 2);
+  assert.equal(box.kill.mock.callCount(), 2);
+});
+
+test('技能资源上传失败时不执行命令，不返回底层凭据，允许下次调用重试', async (t) => {
+  const { run, box } = fixture(t);
+  const execute = t.mock.method(box.commands, 'run');
+  const upload = t.mock.method(box.files, 'write');
+  upload.mock.mockImplementationOnce(async () => {
+    throw new Error('host-secret');
+  });
+  await run(async (call) => {
+    await call('read', { path: manifest });
+    await assert.rejects(call('bash', { command: 'pwd' }), { message: '技能资源导入失败，本次命令未执行' });
+    assert.equal(execute.mock.callCount(), 0);
+    await call('bash', { command: 'pwd' });
+    assert.equal(execute.mock.callCount(), 1);
+  });
+});
+
+test('显式 /skill 命令经 Pi 输入扩展加载正文，保留用户指令与附件，直接调用 bash 也能使用脚本', async (t) => {
+  const { sandbox, files, box } = fixture(t);
+  const requests = await scriptedModel(t, { name: 'bash', args: { command: 'python3 ' + script + ' inputs/1.csv' } });
+  const attachments = [{ name: '明细.csv', mime_type: 'text/csv', data: Buffer.from('省份,运费\n江苏,10') }];
+  await runPromptWithSession('/skill:freight-summary\n请按省份分析', { provider: 'qwen', sandbox, attachments });
+  const user = JSON.stringify(requests[0].messages.find((m) => m.role === 'user'));
+  assert.match(user, /按省份汇总运费/);
+  assert.match(user, /请按省份分析/);
+  assert.match(user, /inputs\/1.csv/);
+  assert.doesNotMatch(user, /pi-adapter|host-secret|test-key/);
+  assert.ok(files.has(script));
+  assert.equal(box.kill.mock.callCount(), 1);
+});
+
+test('普通提问通过 Pi 的 read 按需加载技能，读到正文前不启动沙箱', async (t) => {
+  const { sandbox, create } = fixture(t);
+  const requests = await scriptedModel(t, { name: 'read', args: { path: manifest } });
+  await runPromptWithSession('按省份统计物流订单的运费', { provider: 'qwen', sandbox });
+  const first = JSON.stringify(requests[0].messages);
+  assert.ok(first.includes(manifest));
+  assert.doesNotMatch(first, /scripts\/summary.py/);
+  assert.match(requests[1].messages.at(-1).content, /scripts\/summary.py/);
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('仅发技能命令与附件时，文件名中的联网关键词不会触发检索', async (t) => {
+  const { sandbox, create } = fixture(t);
+  const requests = await scriptedModel(t);
+  const attachments = [{ name: '最新订单.csv', mime_type: 'text/csv', data: Buffer.from('省份,运费\n江苏,10') }];
+  await runPromptWithSession('/skill:freight-summary', { provider: 'qwen', sandbox, attachments });
+  const messages = JSON.stringify(requests[0].messages);
+  assert.match(messages, /最新订单.csv/);
+  assert.match(messages, /本轮只用本地工具/);
+  assert.equal(create.mock.callCount(), 0);
 });
