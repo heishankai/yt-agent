@@ -1,3 +1,4 @@
+import type { ToolProgress } from '@yt-agent/types';
 import type { sandboxConfig } from '@yt-agent/config';
 import { createTurnSkills } from '../skills.js';
 import type { HistoryFile } from './history.js';
@@ -30,6 +31,7 @@ export class TurnSandbox {
   constructor(
     private readonly options: SandboxOptions,
     private readonly inputs: InputFile[] = [],
+    private readonly onTool?: (tool: ToolProgress) => void,
   ) {
     this.skills = createTurnSkills(options.config.skills_dir);
   }
@@ -65,18 +67,33 @@ export class TurnSandbox {
     if (this.closing) throw new Error('本轮云沙箱已关闭');
   }
 
+  private async step<T>(tool_call_id: string, label: string, run: () => Promise<T>) {
+    const step = { tool_call_id, label };
+    this.onTool?.({ ...step, status: 'running' });
+    try {
+      const result = await run();
+      if (!this.closed) this.onTool?.({ ...step, status: 'completed' });
+      return result;
+    } catch (error) {
+      if (!this.closed) this.onTool?.({ ...step, status: 'failed' });
+      throw error;
+    }
+  }
+
   private async prepare(signal?: AbortSignal) {
     // 先登记创建请求再调用 SDK，确保创建期间同步触发取消也能等到实例并销毁。
     this.opening = Promise.resolve().then(() => {
       this.checkOpen(signal);
-      return this.open();
+      return this.step('fc:start', '启动云沙箱', () => this.open());
     });
     const sandbox = await this.opening;
     this.checkOpen(signal);
-    await importInputs(sandbox, this.inputs, signal).catch(() => {
-      signal?.throwIfAborted();
-      throw new Error('无法将本轮附件导入沙箱，请重新发送');
-    });
+    if (this.inputs.length) {
+      await this.step('fc:inputs', '导入附件', () => importInputs(sandbox, this.inputs, signal)).catch(() => {
+        signal?.throwIfAborted();
+        throw new Error('无法将本轮附件导入沙箱，请重新发送');
+      });
+    }
     if (!this.officeOnDemand) await this.installOffice(sandbox, signal);
     return sandbox;
   }

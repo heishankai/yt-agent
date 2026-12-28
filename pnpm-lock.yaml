@@ -233,6 +233,9 @@ importers:
       '@yt-agent/config':
         specifier: workspace:*
         version: link:../config
+      '@yt-agent/types':
+        specifier: workspace:*
+        version: link:../types
       typeorm:
         specifier: ~0.3.31
         version: 0.3.31(ioredis@5.11.1)(pg@8.23.1)

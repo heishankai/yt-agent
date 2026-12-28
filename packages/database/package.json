@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@yt-agent/config": "workspace:*",
+    "@yt-agent/types": "workspace:*",
     "typeorm": "~0.3.31"
   }
 }

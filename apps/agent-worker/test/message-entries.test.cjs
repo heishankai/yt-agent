@@ -521,6 +521,21 @@ test('Pi 交付的文件随回复提交，失败对象等待过期，重复任�
   await processor.process(job);
   await processor.process(job);
   assert.equal(modelRequests.length, 2);
+  const { execution } = await messages.findOneByOrFail({ id: reply_message_id });
+  assert.equal(execution.status, 'completed');
+  assert.ok(
+    execution.tools.every(
+      (step) => step.started_at > 0 && step.duration_ms >= 0 && step.duration_ms <= execution.duration_ms,
+    ),
+  );
+  assert.deepEqual(
+    execution.tools.filter((step) => step.label === '生成下载文件').map((step) => step.status),
+    ['completed', 'failed', 'completed'],
+  );
+  for (const label of ['启动云沙箱', '导入附件']) {
+    assert.equal(execution.tools.filter((step) => step.label === label).length, 1);
+  }
+  assert.doesNotMatch(JSON.stringify(execution), /private-oss-error|账单|运费|test\/input/);
   assert.equal(storage.put.mock.callCount(), 3);
   assert.equal(storage.get.mock.callCount(), 1);
   assert.deepEqual(imported.get('/home/user/inputs/1.xlsx'), data);
@@ -645,4 +660,30 @@ test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入�
   assert.equal(storage.get.mock.callCount(), 2);
   assert.ok(storage.get.mock.calls.every((c) => c.arguments[0].startsWith('a/' + one.id + '/')));
   assert.ok(!JSON.stringify(modelRequests).includes('a/' + one.id + '/'));
+});
+
+test('执行工具后无正文，失败记录挂在提问上，重新执行成功后移除', async (t) => {
+  const tool_calls = [
+    { index: 0, id: 'clock', type: 'function', function: { name: 'get_current_time', arguments: '{}' } },
+  ];
+  const { sessions, messages, processor } = await setup(t, (i) => [{ tool_calls }, '', '收到'][i]);
+  const { id: session_id } = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
+  const user = await messages.save({ session_id, role: 'user', content: '几点了' });
+  const job = {
+    name: 'prompt',
+    data: {
+      session_id,
+      user_message_id: user.id,
+      reply_message_id: randomUUID(),
+      prompt: user.content,
+      provider: 'qwen',
+    },
+  };
+  await assert.rejects(processor.process(job));
+  const { execution } = await messages.findOneByOrFail({ id: user.id });
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.tools[0].label, '查询当前时间');
+  assert.equal(await messages.countBy({ session_id }), 1);
+  assert.equal(await processor.process(job), '收到');
+  assert.ok((await messages.findBy({ session_id })).every((row) => row.execution === null));
 });

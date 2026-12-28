@@ -11,6 +11,7 @@ import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapt
 import { DataSource, type EntityManager, IsNull } from 'typeorm';
 
 import { ChatCapacityBusy, ChatLease } from './chat-lease';
+import { trackExecution } from './execution';
 import { rethrowPreparationError, retrySave } from './database-retry';
 
 /**
@@ -89,6 +90,7 @@ export class SessionRunService {
       })
       .catch(rethrowPreparationError);
     if (typeof prepared === 'string') return prepared;
+    const trace = trackExecution(onPreview);
 
     try {
       // 模型执行和文件传输期间不持有数据库连接。
@@ -118,7 +120,7 @@ export class SessionRunService {
             logFirstDelta(delta);
             onPreview?.(delta);
           },
-          onTool: (tool) => onPreview?.(tool),
+          onTool: trace.update,
         });
         if (attachments.length) {
           const entry = result.snapshot.entries.findLast((item) => item.id === result.user_entry_id);
@@ -128,13 +130,14 @@ export class SessionRunService {
         return { result, savedCount, outputIds };
       });
 
+      const execution = trace.finish(result.cancelled ? 'cancelled' : 'completed');
       await retrySave((retry) =>
         this.dataSource.transaction(async (tx) => {
           // 提交后连接中断时，先确认上一笔事务是否已经生效。
           if (retry && (await this.findReply(tx, ids))) return;
           await lease.finish(tx, prepared.leaf_entry_id);
           await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
-          await this.saveMessages(tx, ids, result);
+          await this.saveMessages(tx, ids, result, execution);
           if (!result.cancelled && !(await bindAttachments(tx, session_id, ids.reply_message_id, outputIds))) {
             throw new Error('无法关联本轮生成的文件');
           }
@@ -151,7 +154,23 @@ export class SessionRunService {
       );
       return result.cancelled ? null : result.text;
     } catch (error) {
-      await lease.release();
+      // 没有助手正文时，只在仍持有租约的提问上记录中断，不创建虚假的 Pi 节点。
+      const execution = trace.finish(cancellation?.aborted ? 'cancelled' : 'failed');
+      const { user_message_id } = ids;
+      if (execution && user_message_id) {
+        await this.dataSource
+          .transaction(async (tx) => {
+            await lease.finish(tx, prepared.leaf_entry_id);
+            await tx.update(
+              AgentMessage,
+              { id: user_message_id, session_id, role: 'user', pi_entry_id: IsNull() },
+              { execution },
+            );
+          })
+          .catch(() => lease.release());
+      } else {
+        await lease.release();
+      }
       throw error;
     }
   }
@@ -414,14 +433,19 @@ export class SessionRunService {
    * @param result Pi 返回的正文和节点信息。
    * @throws 指定的提问不存在或已关联节点时中止本轮写入。
    */
-  private async saveMessages(tx: EntityManager, ids: TurnIds, result: PromptResult): Promise<void> {
+  private async saveMessages(
+    tx: EntityManager,
+    ids: TurnIds,
+    result: PromptResult,
+    execution: AgentMessage['execution'],
+  ): Promise<void> {
     const { session_id, user_message_id, reply_message_id } = ids;
 
     if (user_message_id !== undefined) {
       const linked = await tx.update(
         AgentMessage,
         { id: user_message_id, session_id, role: 'user', pi_entry_id: IsNull() },
-        { pi_entry_id: result.user_entry_id },
+        { pi_entry_id: result.user_entry_id, execution: null },
       );
       if (linked.affected !== 1) throw new Error('无法关联本轮用户消息');
     }
@@ -431,6 +455,7 @@ export class SessionRunService {
       session_id,
       role: 'assistant',
       content: result.text,
+      execution,
       pi_entry_id: result.assistant_entry_id,
     });
   }

@@ -182,7 +182,7 @@ export class SessionsService {
     // 历史列表只读取文件信息，图片按需加载。
     const load = () =>
       this.messages.query<(AgentMessage & { attachments: MessageAttachment[] })[]>(
-        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.created_at,
+        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.execution, m.created_at,
           ARRAY(SELECT json_build_object('name', a.name, 'mime_type', a.mime_type, 'size', a.size)
                 FROM agent.message_attachments a WHERE a.message_id = m.id ORDER BY a.position) AS attachments
        FROM agent.messages m WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,

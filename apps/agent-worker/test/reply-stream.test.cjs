@@ -90,3 +90,30 @@ test('待发片段超过缓冲上限时停止预览，不发送残缺的后文',
   await stream.flush();
   assert.deepEqual(sent, ['开头']);
 });
+
+test('并行工具分别计时，取消未完成步骤，丢弃内部数据和迟到事件', (t) => {
+  const { trackExecution } = require('../dist/execution.js');
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const events = [];
+  const trace = trackExecution((step) => events.push(step));
+  const a = { tool_call_id: 'a', label: '执行代码', status: 'running' };
+  const b = { ...a, tool_call_id: 'b' };
+  trace.update({ ...a, args: 'private' });
+  now += 10;
+  trace.update(b);
+  now += 20;
+  trace.update({ ...b, status: 'completed', result: 'secret' });
+  now += 10;
+  assert.deepEqual(trace.finish('cancelled'), {
+    status: 'cancelled',
+    duration_ms: 40,
+    tools: [
+      { ...a, status: 'cancelled', started_at: 1000, duration_ms: 40 },
+      { ...b, status: 'completed', started_at: 1010, duration_ms: 20 },
+    ],
+  });
+  trace.update({ ...a, status: 'completed' });
+  assert.equal(events.length, 3);
+  assert.doesNotMatch(JSON.stringify(events), /private|secret/);
+});

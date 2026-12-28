@@ -16,9 +16,13 @@ interface Subscription {
 function parseTool(tool: ToolProgress): ToolProgress | undefined {
   if (typeof tool?.tool_call_id !== 'string' || typeof tool.label !== 'string') return;
   const { tool_call_id, label, status } = tool;
-  if (status === 'running' || status === 'completed' || status === 'failed') {
-    return { tool_call_id, label, status };
+  if (!['running', 'completed', 'failed', 'cancelled'].includes(status)) return;
+  const result: ToolProgress = { tool_call_id, label, status };
+  for (const key of ['started_at', 'duration_ms'] as const) {
+    const value = tool[key];
+    if (value !== undefined && Number.isSafeInteger(value) && value >= 0) result[key] = value;
   }
+  return result;
 }
 
 /**

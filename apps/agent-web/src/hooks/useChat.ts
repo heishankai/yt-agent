@@ -49,11 +49,12 @@ async function followReply(id: string, chat: Chat) {
   if (!run?.job_id) return;
   const { signal } = run.controller;
   try {
-    await watchReply(id, run.job_id, signal, (content, tools) => {
+    const failure = await watchReply(id, run.job_id, signal, (content, tools) => {
       if (tools) run.tools = tools;
       chat.messages = content ? [...messages, { key: run.key, role: 'assistant', content }] : messages;
     });
     signal.throwIfAborted();
+    if (failure) showError(failure);
     const history = await readMessages(id);
     if (!signal.aborted) chat.messages = history.messages;
   } catch (error) {

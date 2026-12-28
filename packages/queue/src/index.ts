@@ -1,6 +1,6 @@
 import type { ModelProvider, ToolProgress } from '@yt-agent/types';
 
-export type { ToolProgress };
+export type { ToolProgress, TurnExecution } from '@yt-agent/types';
 
 export { AGENT_RUN_QUEUE, ATTACHMENT_CLEANUP_QUEUE } from './queue-names.js';
 

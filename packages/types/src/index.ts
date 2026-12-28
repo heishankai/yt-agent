@@ -11,7 +11,15 @@ export type ModelProvider = 'qwen' | 'openai';
 export interface ToolProgress {
   tool_call_id: string;
   label: string;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  started_at?: number;
+  duration_ms?: number;
+}
+
+export interface TurnExecution {
+  status: Exclude<ToolProgress['status'], 'running'>;
+  duration_ms: number;
+  tools: ToolProgress[];
 }
 
 export interface ChatModel {

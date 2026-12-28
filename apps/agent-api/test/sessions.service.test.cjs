@@ -82,7 +82,12 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   });
   await assert.rejects(service.attachment(created.id, message.id, 0, owner), { status: 404 });
 
-  const reply = await messages.save({ session_id: created.id, role: 'assistant', content: '已生成' });
+  const execution = {
+    status: 'completed',
+    duration_ms: 120,
+    tools: [{ tool_call_id: 'a', label: '执行代码', status: 'completed', duration_ms: 90 }],
+  };
+  const reply = await messages.save({ session_id: created.id, role: 'assistant', content: '已生成', execution });
   const file = { name: '汇总.xlsx', mime_type: 'application/octet-stream', size: 1024 };
   await runner.query(
     `INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,size,object_key)
@@ -91,6 +96,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   );
   const result = (await service.listMessages(created.id, owner)).find((item) => item.id === reply.id);
   assert.deepEqual(result.attachments, [file]);
+  assert.deepEqual(result.execution, execution);
   storage.accessUrl = t.mock.fn(async () => 'https://example.invalid/output');
   await assert.rejects(service.attachment(other.id, reply.id, 0, owner), { status: 404 });
   await assert.rejects(service.attachment(created.id, reply.id, 0, { ...owner, tenant_id: 'other' }), { status: 404 });

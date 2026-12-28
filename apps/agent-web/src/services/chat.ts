@@ -6,7 +6,7 @@ import { isNotFound } from '@/utils/request';
 
 const terminalStates = new Set(['completed', 'cancelled', 'unknown']);
 
-export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & {
+export type ChatMessage = Pick<SessionMessage, 'role' | 'content' | 'execution'> & {
   key: string;
   attachments?: ReturnType<typeof attachmentCards>;
 };
@@ -16,12 +16,20 @@ export type ChatMessage = Pick<SessionMessage, 'role' | 'content'> & {
  */
 export async function readMessages(id: string) {
   const rows = await getSessionMessages(id);
-  const messages = rows.map(({ id: key, role, content, attachments }) => ({
-    key,
-    role,
-    content,
-    attachments: attachmentCards(attachments ?? [], id, key),
-  }));
+  const messages: ChatMessage[] = [];
+  for (const { id: key, role, content, attachments, execution, run } of rows) {
+    messages.push({
+      key,
+      role,
+      content,
+      attachments: attachmentCards(attachments ?? [], id, key),
+      execution: role === 'assistant' ? (execution ?? null) : null,
+    });
+    // 生成在首段正文之前中断时，执行记录挂在提问上。
+    if (role === 'user' && execution && !run) {
+      messages.push({ key: key + '-execution', role: 'assistant', content: '', execution });
+    }
+  }
   return { messages, run: rows.at(-1)?.run };
 }
 
@@ -38,7 +46,7 @@ export function watchReply(
   signal: AbortSignal,
   preview: (text: string, tools?: ToolProgress[]) => void,
 ) {
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void | Error>((resolve, reject) => {
     const calls = new Map<string, ToolProgress>();
     let source: EventSource | undefined;
     let timer: number | undefined;
@@ -48,14 +56,15 @@ export function watchReply(
     /**
      * 统一释放连接和定时器。
      */
-    function finish(error?: unknown) {
+    function finish(outcome?: { error: unknown } | { failure: Error }) {
       if (closed) return;
       closed = true;
       source?.close();
       window.clearTimeout(timer);
       signal.removeEventListener('abort', stop);
-      if (error) reject(error);
-      else resolve();
+      // 任务失败仍要读取已保存的执行过程。查询出错则保留当前预览。
+      if (outcome && 'error' in outcome) reject(outcome.error);
+      else resolve(outcome?.failure);
     }
 
     const stop = () => finish();
@@ -69,14 +78,14 @@ export function watchReply(
       try {
         const res = await getJobStatus(id, job_id);
         if (closed) return;
-        if (!res.data) return finish(new Error('查询任务失败'));
+        if (!res.data) return finish({ error: new Error('查询任务失败') });
         const { state, failure_message } = res.data;
         if (terminalStates.has(state)) return finish();
-        if (state === 'failed') return finish(new Error(failure_message || '回复失败'));
+        if (state === 'failed') return finish({ failure: new Error(failure_message || '回复失败') });
         timer = window.setTimeout(poll, 1000);
       } catch (error) {
         // 已清理的任务仍可通过历史记录读取最终回复。
-        finish(isNotFound(error) ? undefined : error);
+        finish(isNotFound(error) ? undefined : { error });
       }
     }
 

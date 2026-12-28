@@ -69,11 +69,21 @@ async function sendPrompt(session: AgentSession, prompt: string, options: Prompt
 function subscribe(session: AgentSession, { signal, onTextDelta, onTool }: PromptOptions, turn?: TurnSandbox) {
   if (!onTextDelta && !onTool) return;
 
+  let retry = 0;
   return session.subscribe((event) => {
     if (signal?.aborted) return;
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if (update.type === 'text_delta' && update.delta && !turn?.reports.length) onTextDelta?.(update.delta);
+      return;
+    }
+    if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end') {
+      if (event.type === 'auto_retry_start' && event.attempt === 1) retry++;
+      onTool?.({
+        tool_call_id: `pi:retry:${retry}`,
+        label: `重试模型请求（第 ${event.attempt} 次）`,
+        status: event.type === 'auto_retry_start' ? 'running' : event.success ? 'completed' : 'failed',
+      });
       return;
     }
     if (event.type !== 'tool_execution_start' && event.type !== 'tool_execution_end') return;

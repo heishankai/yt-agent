@@ -218,6 +218,16 @@ export const MessageArea = styled.section`
   min-height: 0;
 `;
 
+export const ExecutionToggle = styled(Button)`
+  height: auto;
+  padding-inline: 0;
+  color: inherit;
+  white-space: normal;
+  text-align: start;
+  flex-wrap: wrap;
+  row-gap: 0;
+`;
+
 export const ThinkingStatus = styled(Flex)`
   .ant-thought-chain-item {
     padding: 0;

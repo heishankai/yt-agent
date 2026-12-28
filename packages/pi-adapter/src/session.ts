@@ -147,7 +147,7 @@ export async function withPiSession<T>(
 ): Promise<T> {
   const config = modelConfig(process.env, provider);
   const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
-  const turn = sandbox && new TurnSandbox(sandbox, attachments);
+  const turn = sandbox && new TurnSandbox(sandbox, attachments, onTool);
   const close = () => void turn?.close();
   signal?.addEventListener('abort', close, { once: true });
   try {

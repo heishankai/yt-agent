@@ -228,3 +228,88 @@ test('流式回复跟随到底部，用户上翻后保留阅读位置', async ({
   await latest.click();
   await expect(latest).toBeHidden();
 });
+
+test('执行过程实时计时，完成后收起，刷新后可查看失败、重试和每步耗时', async ({ page }) => {
+  const { emit, preview } = await startReply(page);
+  const history = page.getByLabel('聊天记录');
+  const status = history.getByRole('status');
+  const step = {
+    tool_call_id: 'a',
+    label: '执行代码',
+    status: 'running',
+    started_at: await page.evaluate(() => Date.now()),
+  } as const;
+  await emit();
+  await emit('', [step]);
+  await expect(status).toContainText('正在执行代码');
+  await page.clock.runFor(2100);
+  await expect(status).toContainText('2 秒');
+  const failed = { ...step, status: 'failed', duration_ms: 2140 } as const;
+  const retry = { tool_call_id: 'pi:retry:1', label: '重试模型请求（第 1 次）', status: 'running' } as const;
+  await emit('', [failed, retry]);
+  await expect(status).toContainText('执行代码失败');
+  await expect(status).toContainText('正在重试模型请求');
+  const execution = {
+    status: 'completed',
+    duration_ms: 4360,
+    tools: [
+      failed,
+      { ...retry, status: 'completed', duration_ms: 480 },
+      { tool_call_id: 'b', label: '执行代码', status: 'completed', duration_ms: 1250 },
+    ],
+  };
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(
+      ok([
+        { id: 'q', role: 'user', content: '分析订单' },
+        { id: 'a', role: 'assistant', content: '处理完成', execution },
+      ]),
+    ),
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state: 'completed' } } })),
+  );
+  await expect(preview).toHaveText('处理完成');
+  const toggle = history.getByRole('button', { name: /执行完成 · 3 步 · 用时 4.4 秒.*1 步失败/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(status).toBeHidden();
+  await page.reload();
+  await page.getByText('打字测试', { exact: true }).click();
+  await toggle.press('Enter');
+  await page.clock.runFor(500);
+  await expect(status).toContainText('执行代码失败');
+  await expect(status).toContainText('已重试模型请求');
+  await expect(status).toContainText('480 毫秒');
+  await expect(status).toContainText('已执行代码');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+});
+
+for (const state of ['cancelled', 'failed'] as const) {
+  test(`无正文时在提问下保留执行记录（${state}）`, async ({ page }) => {
+    const cancelled = state === 'cancelled';
+    await page.route(base + '/typing/runs/42', (route) =>
+      route.fulfill(ok({ state, failure_message: '云沙箱暂不可用' })),
+    );
+    const { emit, preview } = await startReply(page);
+    await emit();
+    const tool = { tool_call_id: 'fc', label: '启动云沙箱', status: 'running' } as const;
+    await emit('', [tool]);
+    const execution = {
+      status: state,
+      duration_ms: 650,
+      tools: [{ ...tool, status: state, duration_ms: 500 }],
+    };
+    await page.route(base + '/typing/messages', (route) =>
+      route.fulfill(ok([{ id: 'q', role: 'user', content: '分析订单', execution }])),
+    );
+    await page.evaluate(
+      (state) => window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state } } })),
+      state,
+    );
+    await page.getByRole('button', { name: cancelled ? /已停止 · 1 步/ : /执行失败 · 1 步/ }).click();
+    await page.clock.runFor(500);
+    await expect(page.getByRole('status')).toContainText(cancelled ? '启动云沙箱已停止' : '启动云沙箱失败');
+    if (!cancelled) await expect(page.locator('.ant-message-error')).toHaveText('云沙箱暂不可用');
+    await expect(preview).toHaveCount(0);
+  });
+}

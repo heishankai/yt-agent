@@ -1,3 +1,4 @@
+import type { TurnExecution } from '@yt-agent/types';
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
 /**
@@ -20,6 +21,9 @@ export class AgentMessage {
 
   @Column({ type: 'text' })
   content!: string;
+
+  @Column({ type: 'jsonb', nullable: true })
+  execution!: TurnExecution | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;

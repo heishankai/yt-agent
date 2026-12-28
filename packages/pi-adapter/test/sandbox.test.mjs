@@ -134,6 +134,10 @@ async function scriptedModel(t, ...calls) {
     for await (const chunk of req) body += chunk;
     messages.push(JSON.parse(body));
     const next = calls[messages.length - 1];
+    if (next instanceof Error) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end(`data: ${JSON.stringify({ error: { message: next.message } })}\n\n`);
+    }
     const delta = { role: 'assistant' };
     if (next) {
       delta.tool_calls = [
@@ -159,6 +163,22 @@ async function scriptedModel(t, ...calls) {
   return messages;
 }
 
+test('Pi 自动重试沿用同一步骤，不向前端转发供应商错误', async (t) => {
+  const requests = await scriptedModel(t, new Error('server overloaded: private-error'));
+  const progress = [];
+  const result = await runPromptWithSession('测试重试', { provider: 'qwen', onTool: (event) => progress.push(event) });
+  assert.equal(result.text, '完成');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(
+    progress,
+    ['running', 'completed'].map((status) => ({
+      tool_call_id: 'pi:retry:1',
+      label: '重试模型请求（第 1 次）',
+      status,
+    })),
+  );
+});
+
 test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调返回状态', async (t) => {
   const { sandbox, box } = fixture(t);
   const messages = await scriptedModel(t, { name: 'bash', args: { command: 'pwd' } });
@@ -174,6 +194,8 @@ test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调�
     progress.map(({ label, status }) => [label, status]),
     [
       ['执行代码', 'running'],
+      ['启动云沙箱', 'running'],
+      ['启动云沙箱', 'completed'],
       ['执行代码', 'completed'],
     ],
   );

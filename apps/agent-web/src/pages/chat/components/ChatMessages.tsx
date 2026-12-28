@@ -77,7 +77,7 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
   const { messages, streaming_key } = chat;
 
   // 首段回复到达前，沿用本轮助手消息的 key，仅在界面上占位。
-  const items =
+  const items: ChatMessage[] =
     streaming_key && !chat.stopping && messages.at(-1)?.role === 'user'
       ? [...messages, { key: streaming_key, role: 'assistant' as const, content: '' }]
       : messages;
@@ -88,11 +88,16 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
         ref={listRef}
         aria-label="聊天记录"
         aria-busy={chat.loadingMessages}
-        items={items.map(({ attachments, ...item }) => {
-          if (!attachments?.length) return item;
-          return item.role === 'assistant'
-            ? { ...item, footer: <Downloads files={attachments} /> }
-            : { ...item, header: <MessageFiles files={attachments} /> };
+        items={items.map(({ attachments, execution, ...item }) => {
+          if (item.role === 'user') {
+            return attachments?.length ? { ...item, header: <MessageFiles files={attachments} /> } : item;
+          }
+          const tools = item.key === streaming_key ? chat.tools : execution?.tools;
+          return {
+            ...item,
+            header: tools?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
+            footer: attachments?.length ? <Downloads files={attachments} /> : null,
+          };
         })}
         role={{
           user: ({ key }) => ({
@@ -110,7 +115,6 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
               styles: { root: { paddingInlineEnd: 0 }, body: { width: '100%' } },
               loading: streaming && !tools?.length && !content.trim(),
               loadingRender: () => <ChatThinking />,
-              header: tools?.length ? <ChatThinking tools={tools} /> : null,
               contentRender: (text: string) => <AssistantReply content={text} streaming={streaming} />,
             };
           },
