@@ -1,7 +1,8 @@
-import { lazy, Suspense, useEffect, useState, useRef } from 'react';
-import { Alert, Flex } from 'antd';
+import { memo, lazy, Suspense, useEffect, useState, useRef } from 'react';
+import { Alert, Flex, Tag, Button } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import { FileCard } from '@ant-design/x';
+import type { PreviewFile } from '../preview';
 import type { ChatMessage } from '@/services/chat';
 import ChatNavigation from './ChatNavigation';
 import ChatThinking from './ChatThinking';
@@ -26,7 +27,7 @@ function AssistantReply({ content, streaming }: { content: string; streaming: bo
 }
 
 /** 仅为屏幕上的本地预览创建临时 URL，切换会话或换成服务端地址后释放。 */
-function MessageFiles({ files }: { files: NonNullable<ChatMessage['attachments']> }) {
+function LocalFiles({ files }: { files: NonNullable<ChatMessage['attachments']> }) {
   const [items, setItems] = useState<{ key: number; name: string; src: string | undefined }[]>([]);
   useEffect(() => {
     const urls: string[] = [];
@@ -44,35 +45,54 @@ function MessageFiles({ files }: { files: NonNullable<ChatMessage['attachments']
 }
 
 /** 始终链接同源附件接口，点击时才校验归属并签发短期下载地址。 */
-function Downloads({ files }: { files: NonNullable<ChatMessage['attachments']> }) {
+const MessageFiles = memo(function MessageFiles({
+  files,
+  onPreview,
+}: {
+  files: NonNullable<ChatMessage['attachments']>;
+  onPreview: ChatMessagesProps['onPreview'];
+}) {
+  if (typeof files[0]?.src !== 'string') return <LocalFiles files={files} />;
   return (
     <Flex wrap gap="small">
       {files.map(
-        ({ key, name, byte, src }) =>
+        ({ key, name, byte, src, id }) =>
           typeof src === 'string' && (
-            <a key={key} href={src} referrerPolicy="no-referrer" aria-label={`下载 ${name}`} title={name}>
-              <FileCard
-                type="file"
-                name={name}
-                byte={byte}
-                description={({ size }) => (
-                  <Flex align="center" gap="small">
-                    {size} <DownloadOutlined /> 下载
-                  </Flex>
-                )}
-              />
-            </a>
+            <FileCard
+              key={key}
+              type="file"
+              name={name}
+              byte={byte}
+              description={({ size }) => (
+                <Flex align="center" gap="small">
+                  {size}
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ padding: 0 }}
+                    aria-label={`预览 ${name}`}
+                    onClick={() => onPreview({ id, name, byte, src })}
+                  >
+                    预览
+                  </Button>
+                  <a href={src} referrerPolicy="no-referrer" aria-label={`下载 ${name}`} title={name}>
+                    <DownloadOutlined /> 下载
+                  </a>
+                </Flex>
+              )}
+            />
           ),
       )}
     </Flex>
   );
-}
+});
 
 interface ChatMessagesProps {
+  onPreview: (file: PreviewFile) => void;
   chat: ReturnType<typeof useChat>;
 }
 
-const ChatMessages = ({ chat }: ChatMessagesProps) => {
+const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
   const listRef = useRef<MessageListRef>(null);
   const { messages, streaming_key } = chat;
 
@@ -88,15 +108,24 @@ const ChatMessages = ({ chat }: ChatMessagesProps) => {
         ref={listRef}
         aria-label="聊天记录"
         aria-busy={chat.loadingMessages}
-        items={items.map(({ attachments, execution, ...item }) => {
+        items={items.map(({ attachments, reference_name, execution, ...item }) => {
           if (item.role === 'user') {
-            return attachments?.length ? { ...item, header: <MessageFiles files={attachments} /> } : item;
+            if (!attachments?.length && !reference_name) return item;
+            return {
+              ...item,
+              header: (
+                <Flex vertical align="end" gap="small">
+                  {reference_name && <Tag>基于 {reference_name} 修改</Tag>}
+                  {attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null}
+                </Flex>
+              ),
+            };
           }
           const tools = item.key === streaming_key ? chat.tools : execution?.tools;
           return {
             ...item,
             header: tools?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
-            footer: attachments?.length ? <Downloads files={attachments} /> : null,
+            footer: attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null,
           };
         })}
         role={{

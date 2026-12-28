@@ -12,3 +12,4 @@ playwright-report/
 .env.*
 !.env.example
 /infrastructure/sandbox-template/office.tar.gz
+/apps/agent-web/public/preview/

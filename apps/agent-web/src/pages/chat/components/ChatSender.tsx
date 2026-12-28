@@ -1,5 +1,5 @@
-import { useRef, type ComponentRef } from 'react';
-import { BorderBeam, Button, Dropdown, Flex, message } from 'antd';
+import { useEffect, useRef, type ComponentRef } from 'react';
+import { BorderBeam, Button, Dropdown, Flex, Tag, message } from 'antd';
 import { DownOutlined, LinkOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Attachments, Sender } from '@ant-design/x';
 import { ChatInput } from '../styled';
@@ -27,7 +27,10 @@ export default function ChatSender({ chat }: ChatSenderProps) {
   const { model, models, attachments } = chat;
   const senderRef = useRef<ComponentRef<typeof Sender>>(null);
   const attachmentsRef = useRef<ComponentRef<typeof Attachments>>(null);
-  const hasAttachments = attachments.length > 0;
+  const hasAttachments = attachments.length > 0 || !!chat.reference;
+  useEffect(() => {
+    if (chat.reference) senderRef.current?.focus();
+  }, [chat.reference?.id]);
   const attachmentsDisabled = chat.loadingMessages || chat.loading;
   const items = models.map(({ provider, name, model_id, available }) => ({
     key: provider,
@@ -57,7 +60,23 @@ export default function ChatSender({ chat }: ChatSenderProps) {
             style={{ border: 0 }}
             styles={{ content: { padding: 0 } }}
           >
+            {chat.reference && (
+              <Tag
+                color="blue"
+                closable
+                onClose={() => chat.setReference()}
+                style={{
+                  margin: '12px 16px',
+                  maxWidth: 'calc(100% - 32px)',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                基于 {chat.reference.name} 修改
+              </Tag>
+            )}
             <Attachments
+              style={{ display: attachments.length ? undefined : 'none' }}
               key={chat.session_id}
               ref={attachmentsRef}
               disabled={attachmentsDisabled}

@@ -1,4 +1,7 @@
-import { Layout, Typography, Flex } from 'antd';
+import { lazy, Suspense, useRef, useState } from 'react';
+import { useSize } from 'ahooks';
+import type { PreviewFile } from './preview';
+import { Layout, Typography, Flex, Drawer, Splitter, Spin } from 'antd';
 import ChatSider from './components/ChatSider';
 import ChatWelcome from './components/ChatWelcome';
 import ChatSender from './components/ChatSender';
@@ -12,6 +15,53 @@ import { WorkspaceLayout } from '@/styles/WorkspaceLayout';
 import { HeaderStyled } from './styled';
 
 const { Content } = Layout;
+
+const FilePreview = lazy(() => import('./preview'));
+
+function Conversation({ chat }: { chat: ReturnType<typeof useChat> }) {
+  const [file, open] = useState<PreviewFile>();
+  const container = useRef<HTMLDivElement>(null);
+  const compact = (useSize(container)?.width ?? 0) < 820;
+  const close = () => open(undefined);
+  const preview = file && (
+    <Suspense fallback={<Spin fullscreen />}>
+      <FilePreview
+        key={file.src}
+        file={file}
+        close={close}
+        onEdit={() => {
+          if (file.id) chat.setReference({ id: file.id, name: file.name });
+          if (compact) close();
+        }}
+      />
+    </Suspense>
+  );
+
+  return (
+    <Flex ref={container} style={{ height: '100%' }}>
+      <Splitter>
+        <Splitter.Panel min={preview && !compact ? 380 : 0}>
+          <Flex vertical gap={16} style={{ height: '100%', paddingBottom: 24 }}>
+            <ChatMessages chat={chat} onPreview={open} />
+            <Flex vertical style={{ width: 'min(800px, 100% - 48px)', alignSelf: 'center' }}>
+              <ChatSender chat={chat} />
+            </Flex>
+          </Flex>
+        </Splitter.Panel>
+        {preview && !compact && (
+          <Splitter.Panel min={400} defaultSize="50%">
+            {preview}
+          </Splitter.Panel>
+        )}
+      </Splitter>
+      {compact && (
+        <Drawer open={!!file} onClose={close} closable={false} size="100%" styles={{ body: { padding: 0 } }}>
+          {preview}
+        </Drawer>
+      )}
+    </Flex>
+  );
+}
 
 const ChatPage = () => {
   const chat = useChat();
@@ -46,12 +96,7 @@ const ChatPage = () => {
           }}
         >
           {showMessages ? (
-            <Flex vertical gap={16} style={{ height: '100%', paddingBottom: 24 }}>
-              <ChatMessages key={chat.session_id} chat={chat} />
-              <Flex vertical style={{ width: 'min(800px, 100% - 48px)', alignSelf: 'center' }}>
-                {sender}
-              </Flex>
-            </Flex>
+            <Conversation key={chat.session_id} chat={chat} />
           ) : (
             <ChatWelcome chat={chat}>{sender}</ChatWelcome>
           )}

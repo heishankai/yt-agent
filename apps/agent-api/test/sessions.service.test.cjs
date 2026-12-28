@@ -28,6 +28,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
     upload: async () => ({ url: 'https://example.invalid/put', headers: {} }),
     size: async () => data.length,
     get: async () => data,
+    stream: t.mock.fn(async () => require('node:stream').Readable.from([data])),
     accessUrl: async () => 'https://example.invalid/get',
   };
   const service = new SessionsService(sessions, messages, { findRun: async () => undefined }, storage);
@@ -75,7 +76,7 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
   const question = await service.saveUserMessage(created.id, owner, '分析', [ticket.id]);
   await assert.rejects(service.saveUserMessage(created.id, owner, '重复使用', [ticket.id]), { status: 400 });
   const row = (await service.listMessages(created.id, owner)).find((item) => item.id === question.id);
-  assert.deepEqual(row.attachments, [{ name: '运费.csv', mime_type: 'text/csv', size: data.length }]);
+  assert.deepEqual(row.attachments, [{ id: ticket.id, name: '运费.csv', mime_type: 'text/csv', size: data.length }]);
   assert.deepEqual(await service.attachment(created.id, question.id, 0, owner), { url: 'https://example.invalid/get' });
   await assert.rejects(service.attachment(created.id, question.id, 0, { ...owner, principal_id: 'other' }), {
     status: 404,
@@ -95,7 +96,31 @@ test('创建会话后仅所属租户下的创建者能按 ID 读回会话和默�
     [created.id, reply.id, file.name, file.mime_type, file.size],
   );
   const result = (await service.listMessages(created.id, owner)).find((item) => item.id === reply.id);
-  assert.deepEqual(result.attachments, [file]);
+  const reference = result.attachments[0].id;
+  assert.ok(reference);
+  assert.deepEqual(result.attachments, [{ ...file, id: reference }]);
+  await assert.rejects(service.preview(created.id, reply.id, 0, { ...owner, principal_id: 'other' }), { status: 404 });
+  assert.equal(storage.stream.mock.callCount(), 0);
+  const stream = await service.preview(created.id, reply.id, 0, owner);
+  assert.deepEqual(await stream.toArray(), [data]);
+  assert.deepEqual(storage.stream.mock.calls[0].arguments, ['test/output']);
+  await assert.rejects(service.saveUserMessage(created.id, owner, '继续', [], reference), { status: 404 });
+  await runner.query('INSERT INTO agent.session_entries(session_id,payload) VALUES($1,$2)', [
+    created.id,
+    {
+      id: 'published',
+      parentId: null,
+      type: 'message',
+      timestamp: new Date().toISOString(),
+      message: { role: 'assistant', content: [], timestamp: Date.now() },
+    },
+  ]);
+  await messages.update(reply.id, { pi_entry_id: 'published' });
+  await assert.rejects(service.saveUserMessage(other.id, owner, '继续', [], reference), { status: 404 });
+  const next = await service.saveUserMessage(created.id, owner, '继续', [], reference);
+  const referenced = (await service.listMessages(created.id, owner)).find((item) => item.id === next.id);
+  assert.equal(referenced.reference_name, file.name);
+  assert.deepEqual(referenced.attachments, []);
   assert.deepEqual(result.execution, execution);
   storage.accessUrl = t.mock.fn(async () => 'https://example.invalid/output');
   await assert.rejects(service.attachment(other.id, reply.id, 0, owner), { status: 404 });

@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream';
 import OSS from 'ali-oss';
 import { createHash } from 'node:crypto';
 
@@ -48,6 +49,12 @@ export class ObjectStorage {
       ['content-length'],
     );
     return { url, headers };
+  }
+
+  async stream(key: string): Promise<Readable> {
+    const { stream } = await this.oss.getStream(this.checked(key));
+    if (!stream) throw new Error('无法读取附件');
+    return stream;
   }
 
   accessUrl(key: string) {

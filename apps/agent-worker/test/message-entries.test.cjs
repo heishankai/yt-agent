@@ -9,10 +9,13 @@ const { AgentRunProcessor } = require('../dist/agent-run.processor.js');
 
 async function setup(t, replyForRequest = () => '相同回复', enableSandbox = false) {
   const modelRequests = [];
+  const tools = [];
   const server = createServer(async (req, res) => {
     const body = [];
     for await (const chunk of req) body.push(chunk);
-    modelRequests.push(JSON.parse(Buffer.concat(body).toString()).messages);
+    const input = JSON.parse(Buffer.concat(body).toString());
+    modelRequests.push(input.messages);
+    tools.push(input.tools);
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const reply = replyForRequest(modelRequests.length - 1);
     const { content, usage, tool_calls } = typeof reply === 'string' ? { content: reply } : reply;
@@ -51,7 +54,7 @@ async function setup(t, replyForRequest = () => '相同回复', enableSandbox = 
   const messages = runner.manager.getRepository(AgentMessage);
   const storage = {};
   const processor = new AgentRunProcessor(new SessionRunService(runner.manager, storage));
-  return { runner, sessions, messages, processor, modelRequests, storage };
+  return { runner, sessions, messages, processor, modelRequests, storage, tools };
 }
 
 test('从旧节点续聊时只关联当前路径的新增消息，快照保留其他路径', async (t) => {
@@ -607,7 +610,11 @@ test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入�
     call('d', 'import_history_file', { file_number: 1 }),
     '无文件',
   ];
-  const { runner, sessions, messages, processor, storage, modelRequests } = await setup(t, (i) => responses[i], true);
+  const { runner, sessions, messages, processor, storage, modelRequests, tools } = await setup(
+    t,
+    (i) => responses[i],
+    true,
+  );
   storage.key = (tenant, session, id) => [tenant, session, id].join('/');
   storage.put = t.mock.fn(async (key, data) => {
     objects.set(key, data);
@@ -616,8 +623,8 @@ test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入�
   storage.get = t.mock.fn(async (key) => objects.get(key));
   const one = await sessions.save({ tenant_id: 'a', principal_id: 'first' });
   const other = await sessions.save({ tenant_id: 'a', principal_id: 'second' });
-  const send = async (session_id, prompt) => {
-    const user = await messages.save({ session_id, role: 'user', content: prompt });
+  const send = async (session_id, prompt, reference_id) => {
+    const user = await messages.save({ session_id, role: 'user', content: prompt, reference_id });
     await processor.process({
       name: 'prompt',
       data: { session_id, user_message_id: user.id, reply_message_id: randomUUID(), provider: 'qwen', prompt },
@@ -646,7 +653,17 @@ test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入�
     "INSERT INTO agent.message_attachments(session_id,name,mime_type,object_key,size,expires_at) VALUES ($1,'订单.csv','text/csv',$2,7,now()+interval '1 hour')",
     [one.id, 'staged/' + one.id],
   );
-  await send(one.id, '把刚才的文件增加一列');
+  const [original] = await runner.query('SELECT id,message_id FROM agent.message_attachments WHERE object_key=$1', [
+    [...objects.keys()][0],
+  ]);
+  await runner.query(
+    "INSERT INTO agent.message_attachments(session_id,message_id,position,name,mime_type,object_key,size) VALUES ($1,$2,1,'订单.csv','text/csv',$3,7)",
+    [one.id, original.message_id, 'duplicate/' + one.id],
+  );
+  await send(one.id, '把刚才的文件增加一列', original.id);
+  const tool = tools[2].find((item) => item.function.name === 'import_history_file');
+  assert.match(tool.function.description, /用户明确选定/);
+  assert.equal(tool.function.parameters.properties.file_number.maximum, 1);
   await send(other.id, '你好');
   await send(other.id, '读取刚才的文件');
   assert.equal(make.mock.callCount(), 2);

@@ -18,6 +18,7 @@ interface ChatRun {
 }
 
 interface Chat {
+  reference?: { id: string; name: string };
   draft: string; // 输入草稿
   attachments?: UploadFile[]; // 本地附件随会话草稿保留，不写入浏览器存储。
   messages: ChatMessage[]; // 消息列表
@@ -102,7 +103,12 @@ export default function useChat() {
   const history = useRequest(readMessages, {
     manual: true,
     onSuccess({ messages, run }, [id]) {
-      chats[id] = { draft: chats[id]?.draft ?? '', attachments: chats[id]?.attachments, messages };
+      chats[id] = {
+        reference: chats[id]?.reference,
+        draft: chats[id]?.draft ?? '',
+        attachments: chats[id]?.attachments,
+        messages,
+      };
       if (run) {
         updateModels({ [id]: run.provider });
         chats[id].run = createRun(run);
@@ -157,6 +163,8 @@ export default function useChat() {
     const run = chat.run;
     const { signal } = run.controller;
     const files = chat.attachments ?? [];
+    const reference = chat.reference;
+    chat.reference = undefined;
     chat.draft = '';
     chat.attachments = [];
 
@@ -166,6 +174,7 @@ export default function useChat() {
         key: crypto.randomUUID(),
         role: 'user',
         content: prompt,
+        reference_name: reference?.name,
         attachments: attachmentCards(files),
       };
       chat.messages = [...base, user];
@@ -184,7 +193,7 @@ export default function useChat() {
       const attachments = files.length ? await uploadAttachments(id, files, signal) : [];
       run.uploading = false;
       signal.throwIfAborted();
-      const res = await submitPromptJob(id, prompt, model.provider, attachments);
+      const res = await submitPromptJob(id, prompt, model.provider, attachments, reference?.id);
       if (!res.data?.job_id) throw new Error('提交失败');
       run.job_id = res.data.job_id;
       // 提交在途时点击停止，等服务端返回任务 ID 后再发取消请求。
@@ -199,6 +208,7 @@ export default function useChat() {
       if (!run.job_id) {
         chat.messages = base;
         chat.draft ||= prompt;
+        chat.reference ||= reference;
         if (files.length) chat.attachments = files;
         chat.run = undefined;
       }
@@ -219,6 +229,10 @@ export default function useChat() {
     handleDeleted,
     isRunning: (id: string) => Boolean(chats[id]?.run),
     handleSubmit,
+    reference: chat?.reference,
+    setReference: (reference?: Chat['reference']) => {
+      if (chat) chat.reference = reference;
+    },
     attachments: chat?.attachments ?? [],
     setAttachments: (files: UploadFile[]) => {
       if (chat) chat.attachments = files;

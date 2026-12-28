@@ -57,6 +57,7 @@ export interface AttachmentUpload {
 }
 
 export interface MessageAttachment {
+  id?: string;
   name: string;
   mime_type: string;
   size: number;

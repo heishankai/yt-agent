@@ -51,7 +51,7 @@ export async function uploadAttachments(session_id: string, files: UploadFile[],
 
 export function attachmentCards(files: MessageAttachment[] | UploadFile[], session_id?: string, message_id?: string) {
   return files.map((file, index) => {
-    const card = { key: index, name: file.name, byte: file.size };
+    const card = { id: 'mime_type' in file ? file.id : undefined, key: index, name: file.name, byte: file.size };
     if ('mime_type' in file) {
       return { ...card, src: `${API_PREFIX}/sessions/${session_id}/messages/${message_id}/attachments/${index}` };
     }

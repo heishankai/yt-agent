@@ -136,6 +136,7 @@ export class SessionsController {
     @Body('provider') provider: unknown,
     @Body('branch_id') previousTarget?: unknown,
     @Body('attachments') files?: unknown,
+    @Body('reference_id') reference?: unknown,
   ) {
     const owner = this.getOwner();
     this.checkLegacyTarget(session_id, previousTarget);
@@ -146,7 +147,8 @@ export class SessionsController {
 
     const selected = selectProvider(provider);
     const attachments = attachmentIds(files);
-    const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt, attachments);
+    const reference_id = reference === undefined ? undefined : attachmentIds([reference])[0];
+    const message = await this.sessionsService.saveUserMessage(session_id, owner, prompt, attachments, reference_id);
 
     return this.sessionsService.enqueueRun(message.session_id, owner, (id) =>
       this.jobsService.submitPrompt({
@@ -207,6 +209,19 @@ export class SessionsController {
   listMessages(@Param('session_id', ParseUUIDPipe) session_id: string, @Query('branch_id') previousTarget?: unknown) {
     this.checkLegacyTarget(session_id, previousTarget);
     return this.sessionsService.listMessages(session_id, this.getOwner());
+  }
+
+  @Get(':session_id/messages/:message_id/attachments/:position/preview')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  @Header('Content-Disposition', 'attachment')
+  async preview(
+    @Param('session_id', ParseUUIDPipe) session_id: string,
+    @Param('message_id', ParseUUIDPipe) message_id: string,
+    @Param('position', ParseIntPipe) position: number,
+  ) {
+    const file = await this.sessionsService.preview(session_id, message_id, position, this.getOwner());
+    return new StreamableFile(file);
   }
 
   @Get(':session_id/messages/:message_id/attachments/:position')

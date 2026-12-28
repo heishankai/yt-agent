@@ -6,7 +6,7 @@ import { isNotFound } from '@/utils/request';
 
 const terminalStates = new Set(['completed', 'cancelled', 'unknown']);
 
-export type ChatMessage = Pick<SessionMessage, 'role' | 'content' | 'execution'> & {
+export type ChatMessage = Pick<SessionMessage, 'role' | 'content' | 'execution' | 'reference_name'> & {
   key: string;
   attachments?: ReturnType<typeof attachmentCards>;
 };
@@ -17,11 +17,12 @@ export type ChatMessage = Pick<SessionMessage, 'role' | 'content' | 'execution'>
 export async function readMessages(id: string) {
   const rows = await getSessionMessages(id);
   const messages: ChatMessage[] = [];
-  for (const { id: key, role, content, attachments, execution, run } of rows) {
+  for (const { id: key, role, content, attachments, reference_name, execution, run } of rows) {
     messages.push({
       key,
       role,
       content,
+      reference_name,
       attachments: attachmentCards(attachments ?? [], id, key),
       execution: role === 'assistant' ? (execution ?? null) : null,
     });

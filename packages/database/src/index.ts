@@ -20,3 +20,4 @@ export { OssAttachments1798210000000 } from './migrations/1798210000000-OssAttac
 
 export { bindAttachments, stageAttachments } from './attachments';
 export { MessageExecution1798450000000 } from './migrations/1798450000000-MessageExecution';
+export { MessageReference1798550000000 } from './migrations/1798550000000-MessageReference';

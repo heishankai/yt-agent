@@ -42,10 +42,11 @@ export function submitPromptJob(
   prompt: string,
   provider: ModelProvider,
   attachments: string[] = [],
+  reference_id?: string,
 ) {
   return request<ApiResponse<{ job_id: string }>>(runUrl(session_id), {
     method: 'POST',
-    data: { prompt, provider, attachments: attachments.length ? attachments : undefined },
+    data: { prompt, provider, reference_id, attachments: attachments.length ? attachments : undefined },
   });
 }
 

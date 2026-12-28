@@ -35,6 +35,7 @@ interface TurnIds {
  * 锁定会话时读取的归属信息和 Pi 续聊位置。
  */
 interface StoredSession {
+  reference_id: string | null;
   // 会话所属租户。
   tenant_id: string;
   // 租户内的用户标识。
@@ -82,7 +83,7 @@ export class SessionRunService {
 
     const prepared = await this.dataSource
       .transaction(async (tx) => {
-        const session = await this.lockSession(tx, session_id);
+        const session = await this.lockSession(tx, session_id, ids.user_message_id);
         const existing = await this.findReply(tx, ids);
         if (existing) return existing.content;
         await lease.acquire(tx, session.tenant_id, session.principal_id, this.userLimit);
@@ -110,6 +111,7 @@ export class SessionRunService {
           sandbox && previous
             ? await this.historyFiles(session_id, prepared, previous).catch(rethrowPreparationError)
             : [];
+        if (prepared.reference_id && !history.length) throw new Error('本轮无法读取选定的历史文件');
         const result = await runPromptWithSession(prompt, {
           sandbox: sandbox && { ...sandbox, history },
           attachments,
@@ -182,11 +184,12 @@ export class SessionRunService {
    * @returns 会话归属和上次续聊位置。
    * @throws 会话被占用时抛出 ChatCapacityBusy，会话不存在时直接报错。
    */
-  private async lockSession(tx: EntityManager, session_id: string): Promise<StoredSession> {
+  private async lockSession(tx: EntityManager, session_id: string, user_message_id?: string): Promise<StoredSession> {
     const [session] = await tx.query<StoredSession[]>(
-      `SELECT tenant_id, principal_id, pi_header, leaf_entry_id
+      `SELECT tenant_id, principal_id, pi_header, leaf_entry_id,
+         (SELECT reference_id FROM agent.messages WHERE session_id=$1 AND id=$2 AND role='user') AS reference_id
        FROM agent.sessions WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED`,
-      [session_id],
+      [session_id, user_message_id],
     );
     if (session) return session;
 
@@ -254,14 +257,15 @@ export class SessionRunService {
       WHERE s.id=$1 AND s.tenant_id=$2 AND s.principal_id=$3 AND a.expires_at IS NULL`;
     const files = await this.dataSource.query<{ id: string; name: string; size: number; role: 'user' | 'assistant' }[]>(
       `SELECT a.id,a.name,a.size,m.role ${scope}
-       AND m.pi_entry_id=ANY($4::text[]) AND m.role IN ('user','assistant')
+       AND ($5::uuid IS NULL OR a.id=$5) AND m.pi_entry_id=ANY($4::text[]) AND m.role IN ('user','assistant')
        ORDER BY m.created_at DESC,m.id,a.position LIMIT 24`,
-      [...params, [...branch]],
+      [...params, [...branch], owner.reference_id],
     );
     return files.map(({ id, name, size, role }) => ({
       name,
       size,
       role,
+      selected: id === owner.reference_id,
       load: async (signal?: AbortSignal) => {
         signal?.throwIfAborted();
         const [file] = await this.dataSource.query<{ object_key: string | null; data: Buffer | null }[]>(

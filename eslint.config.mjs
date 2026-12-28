@@ -6,6 +6,7 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 export default defineConfig([
   globalIgnores([
     '**/dist/**',
+    'apps/agent-web/public/preview/**',
     '**/.turbo/**',
     '**/.umi/**',
     '**/.umi-*/**',

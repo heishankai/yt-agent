@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ObjectStorage } from '@yt-agent/storage';
+import { Readable } from 'node:stream';
 import { parseAttachments, matchesType, isOffice } from './attachments';
 import {
   ServiceUnavailableException,
@@ -183,7 +184,8 @@ export class SessionsService {
     const load = () =>
       this.messages.query<(AgentMessage & { attachments: MessageAttachment[] })[]>(
         `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.execution, m.created_at,
-          ARRAY(SELECT json_build_object('name', a.name, 'mime_type', a.mime_type, 'size', a.size)
+          (SELECT name FROM agent.message_attachments WHERE id=m.reference_id AND session_id=m.session_id) AS reference_name,
+          ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'mime_type', a.mime_type, 'size', a.size)
                 FROM agent.message_attachments a WHERE a.message_id = m.id ORDER BY a.position) AS attachments
        FROM agent.messages m WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,
         [session.id],
@@ -219,12 +221,17 @@ export class SessionsService {
     return tickets;
   }
 
-  async attachment(
-    session_id: string,
-    message_id: string,
-    position: number,
-    owner: SessionOwner,
-  ): Promise<{ url: string } | { data: Buffer; mime_type: string }> {
+  async preview(session_id: string, message_id: string, position: number, owner: SessionOwner) {
+    const file = await this.attachmentFile(session_id, message_id, position, owner);
+    return file.object_key ? this.storage.stream(file.object_key) : Readable.from([file.data]);
+  }
+
+  async attachment(session_id: string, message_id: string, position: number, owner: SessionOwner) {
+    const file = await this.attachmentFile(session_id, message_id, position, owner);
+    return file.object_key ? { url: await this.storage.accessUrl(file.object_key) } : file;
+  }
+
+  private async attachmentFile(session_id: string, message_id: string, position: number, owner: SessionOwner) {
     const [file] = await this.messages.query<{ object_key: string | null; data: Buffer; mime_type: string }[]>(
       `SELECT a.object_key, a.data, a.mime_type FROM agent.message_attachments a
        JOIN agent.sessions s ON s.id = a.session_id
@@ -232,7 +239,7 @@ export class SessionsService {
       [session_id, owner.tenant_id, owner.principal_id, message_id, position],
     );
     if (!file) throw new NotFoundException('附件不存在');
-    return file.object_key ? { url: await this.storage.accessUrl(file.object_key) } : file;
+    return file;
   }
 
   /** Office 仅取文件尾部，普通文本全量验证，其他类型仅读取开头。等待 OSS 时不占用数据库事务。 */
@@ -268,6 +275,7 @@ export class SessionsService {
     owner: SessionOwner,
     prompt: string,
     ids: string[] = [],
+    reference_id?: string,
   ): Promise<AgentMessage> {
     const content = prompt.trim();
     if (!content) throw new BadRequestException('prompt 不能为空');
@@ -275,12 +283,17 @@ export class SessionsService {
 
     return this.sessions.manager.transaction(async (tx) => {
       const [message] = await tx.query<AgentMessage[]>(
-        `INSERT INTO agent.messages(session_id,role,content)
-         SELECT id,'user',$4 FROM agent.sessions
-         WHERE id=$1 AND tenant_id=$2 AND principal_id=$3 FOR KEY SHARE RETURNING *`,
-        [session_id, owner.tenant_id, owner.principal_id, content],
+        `INSERT INTO agent.messages(session_id,role,content,reference_id)
+         SELECT id,'user',$4,$5 FROM agent.sessions
+         WHERE id=$1 AND tenant_id=$2 AND principal_id=$3
+           AND ($5::uuid IS NULL OR EXISTS (
+             SELECT 1 FROM agent.message_attachments a JOIN agent.messages m ON m.id=a.message_id
+             WHERE a.id=$5 AND a.session_id=$1 AND m.session_id=$1 AND m.pi_entry_id IS NOT NULL AND a.expires_at IS NULL
+           ))
+         FOR KEY SHARE RETURNING *`,
+        [session_id, owner.tenant_id, owner.principal_id, content, reference_id ?? null],
       );
-      if (!message) throw new NotFoundException('会话不存在');
+      if (!message) throw new NotFoundException(reference_id ? '引用文件不可用' : '会话不存在');
       if (!(await bindAttachments(tx, session_id, message.id, ids)))
         throw new ConflictException('附件已过期或已被使用');
       return message;

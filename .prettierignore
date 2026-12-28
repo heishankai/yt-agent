@@ -9,3 +9,4 @@ playwright-report/
 pnpm-lock.yaml
 .env
 .env.*
+apps/agent-web/public/preview/

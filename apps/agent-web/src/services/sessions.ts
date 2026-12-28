@@ -46,6 +46,7 @@ export async function createSession(): Promise<SessionItem> {
 
 export interface SessionMessage {
   execution?: TurnExecution | null;
+  reference_name?: string | null;
   attachments?: MessageAttachment[];
   id: string;
   run?: { job_id: string; stopping: boolean; provider: ModelProvider };

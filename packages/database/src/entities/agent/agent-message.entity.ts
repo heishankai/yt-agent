@@ -25,6 +25,9 @@ export class AgentMessage {
   @Column({ type: 'jsonb', nullable: true })
   execution!: TurnExecution | null;
 
+  @Column({ type: 'uuid', nullable: true })
+  reference_id!: string | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at!: Date;
 }

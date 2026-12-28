@@ -3,13 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "cross-env UMI_ENV=api-dev max dev",
-    "dev:test": "cross-env UMI_ENV=api-test max dev",
-    "build": "cross-env UMI_ENV=api-prod max build",
+    "dev": "node scripts/build-preview.mjs && cross-env UMI_ENV=api-dev max dev",
+    "dev:test": "node scripts/build-preview.mjs && cross-env UMI_ENV=api-test max dev",
+    "build": "node scripts/build-preview.mjs && cross-env UMI_ENV=api-prod max build",
     "test": "playwright test",
     "typecheck": "max setup && tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "1.4.0",
     "@ant-design/icons": "6.3.4",
     "@ant-design/x": "2.10.0",
     "@ant-design/x-markdown": "2.10.0",
@@ -19,10 +20,14 @@
     "antd": "6.7.4",
     "d3-selection": "3.0.1",
     "d3-zoom": "3.0.1",
+    "docx-preview": "0.4.1",
+    "fflate": "0.8.2",
     "mermaid": "11.17.2",
+    "pdfjs-dist": "6.5.438",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "styled-components": "6.6.0"
+    "styled-components": "6.6.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
@@ -31,6 +36,7 @@
     "@types/react": "18.3.31",
     "@types/react-dom": "18.3.7",
     "@yt-agent/types": "workspace:*",
-    "cross-env": "7.0.3"
+    "cross-env": "7.0.3",
+    "esbuild": "0.25.12"
   }
 }
