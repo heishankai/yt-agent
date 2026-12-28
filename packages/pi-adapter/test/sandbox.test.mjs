@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -531,6 +531,30 @@ test('技能仅在本轮首次执行时同步脚本与模板，并行命令共�
   assert.equal(files.size, 0);
   assert.equal(create.mock.callCount(), 2);
   assert.equal(box.kill.mock.callCount(), 2);
+});
+
+test('多技能只同步已激活技能的脚本和模板，忽略链接和参考资料内的同名目录', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'yt-skills-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const name of ['reports', 'reports-pro']) {
+    const dir = join(root, name);
+    await mkdir(join(dir, 'scripts'), { recursive: true });
+    await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n示例`);
+    await writeFile(join(dir, 'scripts', 'run.py'), name);
+  }
+  const dir = join(root, 'reports');
+  await mkdir(join(dir, 'references', 'scripts'), { recursive: true });
+  await writeFile(join(dir, 'references', 'scripts', 'example.py'), '仅供阅读');
+  await symlink(join(dir, 'SKILL.md'), join(dir, 'scripts', 'linked.py'));
+
+  const { run, files } = fixture(t, root);
+  const base = '/home/user/skills/reports';
+  await run(async (call) => {
+    await call('read', { path: base + '/SKILL.md' });
+    await assert.rejects(call('read', { path: base + '/scripts/linked.py' }), /技能文件不可用/);
+    await call('bash', { command: 'pwd' });
+    assert.deepEqual([...files.keys()], [base + '/scripts/run.py']);
+  });
 });
 
 test('技能资源上传失败时不执行命令，不返回底层凭据，允许下次调用重试', async (t) => {
