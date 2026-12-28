@@ -152,18 +152,3 @@ export function sandboxConfig(env: Env = process.env) {
     template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
   };
 }
-
-/**
- * 仅允许 Worker 读取配置中逐个列出的公开站点，未配置时只核对搜索返回的来源。
- * @param env 服务端环境变量。
- * @returns 允许正文核验的完整域名集合。
- */
-export function verificationHosts(env: Env = process.env) {
-  return new Set(
-    (env.WEB_VERIFY_HOSTS ?? '')
-      .toLowerCase()
-      .split(',')
-      .map((host) => host.trim())
-      .filter(Boolean),
-  );
-}

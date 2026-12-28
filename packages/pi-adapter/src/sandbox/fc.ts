@@ -1,6 +1,5 @@
 import type { sandboxConfig } from '@yt-agent/config';
 import { createTurnSkills } from '../skills.js';
-import { SourceVerifier } from '../verification.js';
 import type { HistoryFile } from './history.js';
 import { Sandbox } from 'e2b';
 
@@ -21,10 +20,7 @@ export interface SandboxOptions {
 export class TurnSandbox {
   // 仅在本轮共享，下一条用户消息可重新检索。
   searched = false;
-  generating = false;
   readonly skills;
-  readonly verifier = new SourceVerifier();
-  readonly searchUrls = new Set<string>();
   readonly reports: string[] = [];
   private opening?: Promise<Sandbox>;
   private ready?: Promise<Sandbox>;

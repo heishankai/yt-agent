@@ -83,9 +83,7 @@ export function publishTool(turn: TurnSandbox, publish: PublishFile) {
         if (offset !== info.size) throw new Error('文件大小发生变化');
         signal?.throwIfAborted();
       }, options.signal).catch(deliveryError);
-      const report = sheet
-        ? await sheetReport(name, data, receipt, turn.searchUrls, turn.verifier, options.signal)
-        : undefined;
+      const report = sheet ? sheetReport(name, data, receipt) : undefined;
       options.signal.throwIfAborted();
       await publish(name, data).catch(deliveryError);
       if (report) turn.reports.push(report);

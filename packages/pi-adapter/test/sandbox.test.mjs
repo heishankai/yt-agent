@@ -384,6 +384,28 @@ test('离线包按需加载，每轮一次，已有 PDF 输入时自动加载', 
   assert.equal(box.commands.run.mock.callCount(), 2);
 });
 
+test('读取附件时取消，不再读取后续文件或请求模型', async (t) => {
+  const messages = await scriptedModel(t);
+  const second = t.mock.fn(async () => Buffer.from('第二份'));
+  for (const count of [1, 2]) {
+    const controller = new AbortController();
+    const first = async () => {
+      controller.abort();
+      return Buffer.from('第一份');
+    };
+    const attachments = [
+      { name: 'a.txt', mime_type: 'text/plain', data: first },
+      { name: 'b.txt', mime_type: 'text/plain', data: second },
+    ].slice(0, count);
+    await assert.rejects(
+      runPromptWithSession('总结附件', { provider: 'qwen', signal: controller.signal, attachments }),
+      { name: 'AbortError' },
+    );
+  }
+  assert.equal(second.mock.callCount(), 0);
+  assert.equal(messages.length, 0);
+});
+
 test('沙箱未启用时二进制文件不发送给模型', async () => {
   await assert.rejects(
     runPromptWithSession('识别', {
@@ -394,7 +416,7 @@ test('沙箱未启用时二进制文件不发送给模型', async () => {
   );
 });
 
-test('摘要与交付字节不同、预览含未知网址时均拒绝上传，原名可修正重交', async (t) => {
+test('预览校验交付字节，外部链接不阻止下载，非网页协议和含凭据的链接不渲染', async (t) => {
   const { box, sandbox } = fixture(t);
   const data = Buffer.from('test');
   const receipt = { digest: 'mismatch', rows: [[['网址', null]], [['公告', 'https://unknown.test']]] };
@@ -404,16 +426,19 @@ test('摘要与交付字节不同、预览含未知网址时均拒绝上传，�
   sandbox.publish = t.mock.fn(async () => {});
   await withPiSession({ provider: 'qwen', sandbox }, async (session, turn) => {
     turn.searched = true;
-    turn.searchUrls.add('https://example.org/news');
     const send = () => session.getToolDefinition('publish_file').execute('test', { name: '结果.xlsx' });
     await assert.rejects(send, /核对成品表格/);
     receipt.digest = createHash('sha256').update(data).digest('hex');
-    await assert.rejects(send, /来源不符/);
     assert.equal(sandbox.publish.mock.callCount(), 0);
-    receipt.rows[1][0] = ['公告', 'https://example.org/news'];
+    receipt.rows.push(
+      [['脚本', 'javascript:alert(1)']],
+      [['带凭据', 'https://name:secret@example.org']],
+      [['https://name:secret@example.org', null]],
+    );
     await send();
     assert.equal(sandbox.publish.mock.callCount(), 1);
-    assert.ok(turn.reports[0].includes('https://example.org/news'));
+    assert.ok(turn.reports[0].includes('[公告](https://unknown.test/)'));
+    assert.doesNotMatch(turn.reports[0], /javascript:|secret|来源核对|未核实/);
   });
 });
 
@@ -598,14 +623,14 @@ test('普通提问通过 Pi 的 read 按需加载技能，读到正文前不启�
   assert.equal(create.mock.callCount(), 0);
 });
 
-test('仅发技能命令与附件时，文件名中的联网关键词不会触发检索', async (t) => {
+test('仅发技能命令与附件时，保留文件名并遵守模型的检索配置', async (t) => {
   const { sandbox, create } = fixture(t, skillsDir);
   const requests = await scriptedModel(t);
   const attachments = [{ name: '最新订单.csv', mime_type: 'text/csv', data: Buffer.from('省份,运费\n江苏,10') }];
   await runPromptWithSession('/skill:freight-summary', { provider: 'qwen', sandbox, attachments });
   const messages = JSON.stringify(requests[0].messages);
   assert.match(messages, /最新订单.csv/);
-  assert.match(messages, /本轮只用本地工具/);
+  assert.doesNotMatch(messages, /公开网页检索/);
   assert.equal(create.mock.callCount(), 0);
 });
 

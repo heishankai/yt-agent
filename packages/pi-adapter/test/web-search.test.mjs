@@ -1,6 +1,5 @@
 import dns from 'node:dns/promises';
 import https from 'node:https';
-import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { Sandbox } from 'e2b';
 import assert from 'node:assert/strict';
@@ -163,13 +162,15 @@ test('千问通过百炼 Responses 搜索，区分检索结果和正文引用，
   assert.ok(JSON.stringify(requests[1].input).includes('https://example.org/news'));
   assert.equal(progress.length, 2);
   const last = await runPromptWithSession('给个链接', { ...options, previous: next.snapshot });
-  assert.ok(last.text.startsWith('公告原文 https://example.org/notice'));
-  assert.match(last.text, /未匹配本轮检索/);
+  assert.equal(last.text, '公告原文 https://example.org/notice');
 });
 
-test('联网制表只沿用本轮来源，流式消息和持久化回复都与交付文件一致', async (t) => {
+test('联网制表保留引用，流式消息和持久化回复都与交付文件一致', async (t) => {
   const url = 'https://example.org/danyang';
-  const events = reply('', 'completed', [{ type: 'url_citation', url }]);
+  const events = reply('', 'completed', [
+    { type: 'url_citation', url },
+    { type: 'url_citation', url: 'https://example.org/more', title: '补充资料' },
+  ]);
   const call = {
     type: 'function_call',
     name: 'publish_file',
@@ -214,7 +215,7 @@ test('联网制表只沿用本轮来源，流式消息和持久化回复都与�
     publish,
   };
   const deltas = [];
-  const result = await runPromptWithSession('联网查公告生成 Excel', {
+  const result = await runPromptWithSession('查好公告后整理成可下载的清单', {
     provider: 'openai',
     sandbox,
     onTextDelta: (t) => deltas.push(t),
@@ -225,74 +226,89 @@ test('联网制表只沿用本轮来源，流式消息和持久化回复都与�
   assert.ok(JSON.stringify(requests[1].input).includes(url));
   assert.ok(!requests[1].tools.some((tool) => tool.type === 'web_search'));
   assert.match(result.text, /丹阳/);
-  assert.ok(result.text.includes(url));
-  assert.doesNotMatch(result.text, /陕西|wrong/);
+  assert.equal(result.text.split(url).length, 2);
+  assert.ok(result.text.includes('[补充资料](https://example.org/more)'));
+  assert.doesNotMatch(result.text, /陕西|wrong|来源核对|未核实/);
   assert.equal(deltas.join(''), result.text);
   assert.equal(result.snapshot.entries.at(-1).message.content[0].text, result.text);
   await runPromptWithSession('继续搜索', { provider: 'openai', sandbox, previous: result.snapshot });
   assert.ok(requests[2].tools.some((tool) => tool.type === 'web_search'));
 });
 
-test('工具路由尊重离线要求、普通时间问题和联网制表混合任务', async (t) => {
-  const requests = await mockResponses(t, [reply('已处理'), reply('已处理'), reply('已处理'), reply('已处理')]);
-  const create = t.mock.method(Sandbox, 'create', async () => {
-    throw new Error('意外创建沙箱');
-  });
-  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }) };
-  for (const p of ['不要联网，帮我查询最新价格', '帮我导出 Excel 文件', '现在几点了？', '请联网查最新公告生成 Excel']) {
-    await runPromptWithSession(p, { provider: 'openai', sandbox });
-  }
-  for (const req of requests.slice(0, 3)) assert.ok(!req.tools?.some((x) => x.type === 'web_search'));
-  const getTools = (req) => [...(req.tools ?? []), ...req.input.flatMap((item) => item.tools ?? [])];
-  assert.deepEqual(
-    getTools(requests[2]).map((x) => x.name),
-    ['get_current_time'],
+test('不同问法使用同一组 Pi 工具，模型可以直接回答，无额外分类或沙箱请求', async (t) => {
+  const prompts = [
+    '你好',
+    '现在几点了？',
+    '查询这份 Excel 里的异常订单',
+    '继续修改之前的报表',
+    '请联网查最新公告生成 Excel',
+  ];
+  const requests = await mockResponses(
+    t,
+    prompts.map(() => reply('已处理')),
   );
-  assert.ok(requests[3].tools.some((x) => x.type === 'web_search'));
-  assert.ok(getTools(requests[3]).some((x) => x.name === 'bash'));
+  const create = t.mock.method(Sandbox, 'create', assert.fail);
+  const sandbox = {
+    config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }),
+    history: [{ name: '原表.csv', role: 'user', size: 12, load: assert.fail }],
+  };
+  for (const prompt of prompts) await runPromptWithSession(prompt, { provider: 'openai', sandbox });
+  assert.equal(requests.length, prompts.length);
+  for (const request of requests) {
+    const tools = [...request.tools, ...request.input.flatMap((item) => item.tools ?? [])];
+    assert.ok(tools.some((tool) => tool.type === 'web_search'));
+    for (const name of ['get_current_time', 'bash', 'import_history_file']) {
+      assert.ok(tools.some((tool) => tool.name === name));
+    }
+    assert.equal(request.tool_choice, undefined);
+    assert.deepEqual(request.tools, requests[0].tools);
+    assert.doesNotMatch(JSON.stringify(request.input), /先用 web_search 查公开资料|优先按用户指代|本轮只用本地工具/);
+  }
   assert.equal(create.mock.callCount(), 0);
 });
 
-test('仅对允许的公开来源核对正文，区分发布日期和截止日，忽略脚本、私网、跳转', async (t) => {
-  const source = { type: 'url_citation', url: 'https://example.org/bid', title: '公告' };
-  const samples = Array.from({ length: 4 }, () =>
-    reply('《运输招标公告》发布日期 2026-12-01，报名截止时间 2026-12-20', 'completed', [source]),
+test('离线要求仅限制本轮网页检索，保留沙箱工具，附件名和正文不改变联网权限', async (t) => {
+  const prompts = ['不要联网，查询最新价格', '仅根据附件做分析', 'Do not browse, summarize this'];
+  const requests = await mockResponses(
+    t,
+    [...prompts, '下一轮'].map(() => reply('已处理')),
   );
-  await mockResponses(t, samples);
-  const before = process.env.WEB_VERIFY_HOSTS;
-  t.after(() => {
-    if (before === undefined) delete process.env.WEB_VERIFY_HOSTS;
-    else process.env.WEB_VERIFY_HOSTS = before;
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }) };
+  const attachments = [{ name: '不要联网.txt', mime_type: 'text/plain', data: Buffer.from('禁止搜索') }];
+  let previous;
+  for (const prompt of prompts) {
+    const result = await runPromptWithSession(prompt, { provider: 'openai', sandbox, attachments, previous });
+    previous = result.snapshot;
+    const request = requests.at(-1);
+    assert.doesNotMatch(JSON.stringify(request), /web_search|公开网页检索/);
+    assert.match(JSON.stringify(request), /bash/);
+  }
+  await runPromptWithSession('请查一下官网', { provider: 'openai', previous, attachments });
+  assert.ok(requests.at(-1).tools.some((tool) => tool.type === 'web_search'));
+});
+
+test('询问 Excel 用法时实际搜索但未交付文件，正文仍然流式输出', async (t) => {
+  await mockResponses(t, [reply('使用筛选功能', 'completed')]);
+  const deltas = [];
+  await runPromptWithSession('查一下 Excel 官网的用法', {
+    provider: 'openai',
+    sandbox: { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }), publish: assert.fail },
+    onTextDelta: (text) => deltas.push(text),
   });
-  process.env.WEB_VERIFY_HOSTS = 'allowed.example.org';
-  let address = '8.8.8.8';
-  const lookup = t.mock.method(dns, 'lookup', async () => [{ address, family: 4 }]);
-  let status = 200;
-  const get = t.mock.method(https, 'get', (url, options, callback) => {
-    assert.equal(url.hostname, 'example.org');
-    assert.equal(options.agent, false);
-    options.lookup(url.hostname, {}, (error, ip) => assert.equal(ip, address));
-    const html =
-      '<body>运输招标公告 发布日期：2026年12月1日<script>报名截止时间：2026-12-20</script>报名截止时间：2026-12-18</body>';
-    const stream = Object.assign(Readable.from([Buffer.from(html)]), {
-      headers: { 'content-type': 'text/html' },
-      statusCode: status,
-    });
-    callback(stream);
-    return stream;
-  });
+  assert.equal(deltas.join(''), '使用筛选功能');
+});
+
+test('原生引用只补链接，不访问来源网页，无引用时原样返回正文', async (t) => {
+  const source = { type: 'url_citation', url: 'https://example.org/bid', title: '公告' };
+  const text = '《运输招标公告》发布日期 2026-12-01，报名截止时间 2026-12-20';
+  await mockResponses(t, [reply(text, 'completed', [source]), reply(text, 'completed')]);
+  const lookup = t.mock.method(dns, 'lookup', assert.fail);
+  const get = t.mock.method(https, 'get', assert.fail);
   const ask = async () => (await runPromptWithSession('查询公告', { provider: 'openai' })).text;
-  assert.match(await ask(), /正文未核实/);
+  assert.equal(await ask(), text + '\n\n**参考来源**\n\n- [公告](https://example.org/bid)');
+  assert.equal(await ask(), text);
   assert.equal(lookup.mock.callCount(), 0);
-  process.env.WEB_VERIFY_HOSTS = 'example.org';
-  const result = await ask();
-  assert.match(result, /正文匹配发布日期、标题/);
-  assert.match(result, /未核实截止时间/);
-  status = 302;
-  assert.match(await ask(), /未获取可读正文/);
-  address = '127.0.0.1';
-  assert.match(await ask(), /未获取可读正文/);
-  assert.equal(get.mock.callCount(), 2);
+  assert.equal(get.mock.callCount(), 0);
 });
 
 test('连续工具错误后移除托管和本地工具，允许模型说明结果', async (t) => {
