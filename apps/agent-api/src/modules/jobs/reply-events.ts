@@ -19,6 +19,7 @@ function orderedPreview(send: (frame: string) => void) {
 
   return (packets: ReplyDelta[]) => {
     let delta = '';
+    let plan: ReplyDelta['plan'];
     const tools: ToolProgress[] = [];
     for (const packet of packets) {
       if (packet.attempt < attempt) continue;
@@ -28,14 +29,16 @@ function orderedPreview(send: (frame: string) => void) {
         expected = 0;
         delta = '';
         tools.length = 0;
+        plan = undefined;
       }
       if (packet.seq !== expected) continue;
       expected++;
       delta += packet.delta;
+      if (packet.plan) plan = packet.plan;
       if (packet.tools) tools.push(...packet.tools);
     }
-    if (delta || tools.length) {
-      const data = { delta, tools: tools.length ? tools : undefined };
+    if (delta || tools.length || plan) {
+      const data = { delta, tools: tools.length ? tools : undefined, plan };
       send(`event: delta\ndata: ${JSON.stringify(data)}\n\n`);
     }
   };

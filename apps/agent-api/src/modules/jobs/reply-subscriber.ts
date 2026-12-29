@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { redisConfig } from '@yt-agent/config';
-import type { ReplyDelta, ToolProgress } from '@yt-agent/queue';
+import { PLAN_LIMIT } from '@yt-agent/constants';
+import type { PlanStep, ReplyDelta, ToolProgress } from '@yt-agent/queue';
 import { Redis } from 'ioredis';
 
 type Listener = (packet: ReplyDelta) => void;
@@ -25,6 +26,21 @@ function parseTool(tool: ToolProgress): ToolProgress | undefined {
   return result;
 }
 
+// 整份计划一起校验，避免损坏的片段覆盖上一次有效进度。
+function parsePlan(steps: PlanStep[]): PlanStep[] | undefined {
+  if (!Array.isArray(steps) || !steps.length || steps.length > PLAN_LIMIT.steps) return;
+  const plan: PlanStep[] = [];
+  let active = 0;
+  for (const item of steps) {
+    if (typeof item?.step !== 'string' || !item.step.trim() || Array.from(item.step).length > PLAN_LIMIT.chars) return;
+    const { step, status } = item;
+    if (!['pending', 'in_progress', 'completed'].includes(status)) return;
+    if (status === 'in_progress' && ++active > 1) return;
+    plan.push({ step, status });
+  }
+  return plan;
+}
+
 /**
  * 校验频道数据，忽略损坏的正文和无效的序号。
  * @param raw Redis 收到的原始消息。
@@ -39,6 +55,10 @@ export function parseDelta(raw: string): ReplyDelta | undefined {
     const { attempt, seq, delta, tools } = packet;
     const result: ReplyDelta = { attempt, seq, delta };
     if (Array.isArray(tools)) result.tools = tools.map(parseTool).filter((tool) => tool !== undefined);
+    if (packet.plan) {
+      const plan = parsePlan(packet.plan);
+      if (plan) result.plan = plan;
+    }
     return result;
   } catch {
     return;

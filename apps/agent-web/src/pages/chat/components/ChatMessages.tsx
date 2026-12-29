@@ -124,7 +124,8 @@ const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
           const tools = item.key === streaming_key ? chat.tools : execution?.tools;
           return {
             ...item,
-            header: tools?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
+            header:
+              tools?.length || execution?.plan?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
             footer: attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null,
           };
         })}

@@ -704,3 +704,25 @@ test('执行工具后无正文，失败记录挂在提问上，重新执行成�
   assert.equal(await processor.process(job), '收到');
   assert.ok((await messages.findBy({ session_id })).every((row) => row.execution === null));
 });
+
+test('仅更新计划也保存到本轮执行记录，下一轮普通聊天不继承计划', async (t) => {
+  const plan = [{ step: '整理订单', status: 'completed' }];
+  const tool_calls = [
+    { index: 0, id: 'plan', type: 'function', function: { name: 'update_plan', arguments: JSON.stringify({ plan }) } },
+  ];
+  const { sessions, messages, processor } = await setup(t, (i) => [{ tool_calls }, '整理完毕', '你好'][i]);
+  const { id: session_id } = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
+  async function send(prompt) {
+    const user = await messages.save({ session_id, role: 'user', content: prompt });
+    const reply_message_id = randomUUID();
+    await processor.process({
+      name: 'prompt',
+      data: { session_id, user_message_id: user.id, reply_message_id, prompt, provider: 'qwen' },
+    });
+    return (await messages.findOneByOrFail({ id: reply_message_id })).execution;
+  }
+  const execution = await send('整理订单');
+  assert.deepEqual(execution.plan, plan);
+  assert.deepEqual(execution.tools, []);
+  assert.equal(await send('你好'), null);
+});

@@ -38,6 +38,10 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
   let gate = Promise.withResolvers();
   let api, worker, db;
   const full = '收到，按周五到货安排。';
+  const plan = [
+    { step: '查询北京时间', status: 'in_progress' },
+    { step: '核对送达日期', status: 'pending' },
+  ];
   let requests = 0;
   const model = createServer(async (req, res) => {
     requests++;
@@ -48,8 +52,14 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
     const send = (delta, finish_reason = null) =>
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
     if (last.role === 'user' && last.content[0]?.text === '现在几点？') {
-      const call = { index: 0, id: 'clock', type: 'function', function: { name: 'get_current_time', arguments: '{}' } };
-      send({ role: 'assistant', tool_calls: [call] }, 'tool_calls');
+      const update = {
+        index: 0,
+        id: 'plan',
+        type: 'function',
+        function: { name: 'update_plan', arguments: JSON.stringify({ plan }) },
+      };
+      const call = { index: 1, id: 'clock', type: 'function', function: { name: 'get_current_time', arguments: '{}' } };
+      send({ role: 'assistant', tool_calls: [update, call] }, 'tool_calls');
       return res.end('data: [DONE]\n\n');
     }
     if (last.role === 'tool') {
@@ -188,7 +198,7 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
       assert.deepEqual((await (await get(base + '/usage')).json()).data.models, []);
     });
 
-    await t.test('Pi 工具进度可在刷新后恢复，最终正文不混入工具状态', async (t) => {
+    await t.test('Pi 计划与工具进度可在刷新后恢复，最终正文不混入工具状态', async (t) => {
       gate = Promise.withResolvers();
       t.after(gate.resolve);
       const session = await post(base);
@@ -197,22 +207,29 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
       const url = runs + '/' + job.job_id + '/stream';
       const live = events(await get(url));
       const progress = [];
+      let preview;
       for await (const frame of live) {
+        if (frame.plan) preview = frame.plan;
         if (frame.tools) progress.push(...frame.tools);
         if (progress.at(-1)?.status === 'completed') break;
       }
-      assert.deepEqual(progress, [
-        { tool_call_id: 'clock', label: '查询当前时间', status: 'running' },
-        { tool_call_id: 'clock', label: '查询当前时间', status: 'completed' },
-      ]);
+      assert.deepEqual(preview, plan);
+      assert.deepEqual(
+        progress.map(({ tool_call_id, label, status }) => ({ tool_call_id, label, status })),
+        [
+          { tool_call_id: 'clock', label: '查询当前时间', status: 'running' },
+          { tool_call_id: 'clock', label: '查询当前时间', status: 'completed' },
+        ],
+      );
       const resumed = events(await get(url));
-      assert.deepEqual((await resumed.next()).value, { type: 'delta', delta: '', tools: progress });
+      assert.deepEqual((await resumed.next()).value, { type: 'delta', delta: '', tools: progress, plan });
       gate.resolve();
       const frames = await Array.fromAsync(resumed);
       assert.equal(frames.map((frame) => frame.delta).join(''), '时间已确认');
       assert.equal(frames.at(-1).state, 'completed');
       const history = await (await get(base + '/' + session.id + '/messages')).json();
       assert.equal(history.data.at(-1).content, '时间已确认');
+      assert.deepEqual(history.data.at(-1).execution.plan, plan);
     });
 
     // 收到停止确认后，原有预览连接和新连接都应正常结束。

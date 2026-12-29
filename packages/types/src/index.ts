@@ -16,7 +16,13 @@ export interface ToolProgress {
   duration_ms?: number;
 }
 
+export interface PlanStep {
+  step: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
 export interface TurnExecution {
+  plan?: PlanStep[];
   status: Exclude<ToolProgress['status'], 'running'>;
   duration_ms: number;
   tools: ToolProgress[];

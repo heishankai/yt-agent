@@ -1,10 +1,13 @@
 import { contentText } from '@earendil-works/pi-ai';
 import type { AgentSession, SessionStats } from '@earendil-works/pi-coding-agent';
+import type { PlanStep } from '@yt-agent/types';
+import { planTool } from './tools/plan.js';
 import { preparePrompt } from './prompts/attachments.js';
 import type { TurnSandbox } from './sandbox/fc.js';
 import { withPiSession, type PiSessionOptions, type PiSessionSnapshot } from './session.js';
 
 interface PromptOptions extends PiSessionOptions {
+  onPlan?: (plan: PlanStep[]) => void;
   onTextDelta?: (delta: string) => void;
 }
 
@@ -65,9 +68,9 @@ async function sendPrompt(session: AgentSession, prompt: string, options: Prompt
   return reply;
 }
 
-/** 只转发正文和工具状态。已有交付报表时，等 Pi 用成品预览替换模型正文后再一次性发送。 */
-function subscribe(session: AgentSession, { signal, onTextDelta, onTool }: PromptOptions, turn?: TurnSandbox) {
-  if (!onTextDelta && !onTool) return;
+/** 只转发正文、计划和工具状态。已有交付报表时，等 Pi 用成品预览替换模型正文后再一次性发送。 */
+function subscribe(session: AgentSession, { signal, onTextDelta, onTool, onPlan }: PromptOptions, turn?: TurnSandbox) {
+  if (!onTextDelta && !onTool && !onPlan) return;
 
   let retry = 0;
   return session.subscribe((event) => {
@@ -87,6 +90,10 @@ function subscribe(session: AgentSession, { signal, onTextDelta, onTool }: Promp
       return;
     }
     if (event.type !== 'tool_execution_start' && event.type !== 'tool_execution_end') return;
+    if (event.toolName === planTool.name) {
+      if (event.type === 'tool_execution_end' && !event.isError) onPlan?.(event.result.details.plan);
+      return;
+    }
     onTool?.({
       tool_call_id: event.toolCallId,
       label: session.getToolDefinition(event.toolName)?.label ?? event.toolName,

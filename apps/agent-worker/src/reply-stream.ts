@@ -1,6 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { redisConfig } from '@yt-agent/config';
-import { replyChannel, replyPreviewKey, type ReplyDelta, type ToolProgress } from '@yt-agent/queue';
+import { replyChannel, replyPreviewKey, type ReplyDelta, type ReplyUpdate } from '@yt-agent/queue';
 import { Redis } from 'ioredis';
 
 const BATCH_MS = 50;
@@ -98,10 +98,11 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
   }
 
   /** 首段和工具进度立即发送，连续正文按时间或大小合并。 */
-  function write(update: string | ToolProgress): void {
+  function write(update: ReplyUpdate): void {
     if (!update || stopped) return;
     buffer ??= { attempt, seq: seq++, delta: '' };
     if (typeof update === 'string') buffer.delta += update;
+    else if ('plan' in update) buffer.plan = update.plan;
     else (buffer.tools ??= []).push(update);
 
     if (buffer.delta.length > MAX_BUFFER_CHARS || (buffer.tools?.length ?? 0) > MAX_BUFFER_TOOLS) {
@@ -111,7 +112,7 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
       return;
     }
 
-    if (buffer.seq === 0 || buffer.tools || buffer.delta.length >= BATCH_CHARS) void flush();
+    if (buffer.seq === 0 || buffer.tools || buffer.plan || buffer.delta.length >= BATCH_CHARS) void flush();
     else timer ??= setTimeout(flush, BATCH_MS);
   }
 

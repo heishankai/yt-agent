@@ -1,5 +1,7 @@
 exports.API_PREFIX = '/yt-agent/api';
 
+exports.PLAN_LIMIT = { steps: 12, chars: 120 };
+
 const KB = 1024;
 const MB = 1024 * KB;
 const limits = { count: 8, bytes: 50 * MB, textBytes: 128 * KB };

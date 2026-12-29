@@ -117,3 +117,36 @@ test('并行工具分别计时，取消未完成步骤，丢弃内部数据和�
   assert.equal(events.length, 3);
   assert.doesNotMatch(JSON.stringify(events), /private|secret/);
 });
+
+test('计划快照去重，慢连接只发最新版本，取消后保留真实进度', async (t) => {
+  const { trackExecution } = require('../dist/execution.js');
+  const sent = [];
+  const gate = Promise.withResolvers();
+  const stream = createReplyStream(1, async (packet) => {
+    sent.push(packet);
+    await gate.promise;
+  });
+  const publish = t.mock.fn(stream.write);
+  const trace = trackExecution(publish);
+  const plan = [{ step: '检查数据', status: 'pending' }];
+  const latest = [{ step: '核对订单', status: 'in_progress' }];
+  trace.updatePlan(plan);
+  trace.updatePlan(structuredClone(plan));
+  stream.write('处理中');
+  trace.updatePlan([{ ...plan[0], status: 'in_progress' }]);
+  trace.updatePlan(latest);
+  const result = trace.finish('cancelled');
+  trace.updatePlan(plan);
+  gate.resolve();
+  await stream.flush();
+  assert.equal(publish.mock.callCount(), 3);
+  assert.deepEqual(result.plan, latest);
+  assert.deepEqual(result.tools, []);
+  assert.deepEqual(
+    sent.map(({ delta, plan }) => ({ delta, plan })),
+    [
+      { delta: '', plan },
+      { delta: '处理中', plan: latest },
+    ],
+  );
+});

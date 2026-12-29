@@ -50,7 +50,14 @@ function fixture(t, skillsDir) {
 test('普通聊天不创建实例，工具仅开放时间和四个远程操作', async (t) => {
   const { run, create } = fixture(t);
   await run(async (call, session) => {
-    assert.deepEqual(session.getActiveToolNames().sort(), ['bash', 'edit', 'get_current_time', 'read', 'write']);
+    assert.deepEqual(session.getActiveToolNames().sort(), [
+      'bash',
+      'edit',
+      'get_current_time',
+      'read',
+      'update_plan',
+      'write',
+    ]);
     assert.doesNotMatch(session.systemPrompt, /freight-summary|SKILL\.md|<available_skills>/);
     assert.doesNotMatch(session.getToolDefinition('read').description, /技能/);
     await call('get_current_time', {});
@@ -205,7 +212,7 @@ test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调�
 
 test('未配密钥只提供时间工具，不启用 Pi 默认的本机工具', async () => {
   await withPiSession({ provider: 'qwen' }, async (session) => {
-    assert.deepEqual(session.getActiveToolNames(), ['get_current_time']);
+    assert.deepEqual(session.getActiveToolNames(), ['get_current_time', 'update_plan']);
     assert.doesNotMatch(session.systemPrompt, /freight-summary/);
   });
 });

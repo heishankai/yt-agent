@@ -1,5 +1,5 @@
 import { expect, test, type Page } from './fixtures';
-import type { ToolProgress } from '@yt-agent/types';
+import type { PlanStep, ToolProgress } from '@yt-agent/types';
 
 const base = '**/yt-agent/api/sessions';
 const ok = (data: unknown) => ({ json: { success: true, data } });
@@ -40,10 +40,10 @@ async function startReply(page: Page) {
   await input.fill('什么时候到？');
   await input.press('Enter');
   const preview = page.getByLabel('聊天记录').locator('.x-markdown');
-  const emit = (delta?: string, tools?: ToolProgress[]) =>
+  const emit = (delta?: string, tools?: ToolProgress[], plan?: PlanStep[]) =>
     page.evaluate((detail) => window.dispatchEvent(new CustomEvent('reply', { detail })), {
       type: delta === undefined ? 'reset' : 'delta',
-      data: { delta, tools },
+      data: { delta, tools, plan },
     });
   await expect(page.locator('html')).toHaveAttribute('data-stream', 'open');
   const thinking = page.getByLabel('聊天记录').getByRole('status');
@@ -313,3 +313,99 @@ for (const state of ['cancelled', 'failed'] as const) {
     await expect(preview).toHaveCount(0);
   });
 }
+
+test('任务计划随本轮更新，折叠时显示当前步骤，重试后清空，刷新后恢复', async ({ page }) => {
+  const { emit } = await startReply(page);
+  const panel = page.getByRole('region', { name: '任务计划' });
+  const toggle = panel.getByRole('button');
+  await expect(panel).toHaveCount(0);
+  await emit();
+  const plan: PlanStep[] = [
+    { step: '读取订单', status: 'completed' },
+    { step: '汇总各省运费', status: 'in_progress' },
+    { step: '制作表格', status: 'pending' },
+  ];
+  await emit('', undefined, plan);
+  await expect(toggle).toHaveText(/1\/3/);
+  await expect(panel.getByRole('listitem')).toHaveCount(3);
+  await expect(panel.locator('[aria-current=step]')).toHaveText('汇总各省运费');
+  await toggle.click();
+  await page.clock.runFor(500);
+  await expect(toggle).toContainText('汇总各省运费');
+  const next: PlanStep[] = [
+    plan[0]!,
+    { step: '汇总各省运费', status: 'completed' },
+    { step: '导出 Excel', status: 'in_progress' },
+  ];
+  await emit('', undefined, next);
+  await emit('汇总完成');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('2/3');
+  await expect(toggle).toContainText('导出 Excel');
+  await emit();
+  await expect(panel).toHaveCount(0);
+
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(
+      ok([{ id: 'q', role: 'user', content: '分析订单', run: { job_id: '42', provider: 'qwen', stopping: false } }]),
+    ),
+  );
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-stream', 'open');
+  await emit('', undefined, next);
+  await expect(panel.getByText('导出 Excel')).toBeVisible();
+  await expect(panel.getByText('制作表格')).toHaveCount(0);
+  await expect(page.getByText('更新任务计划')).toHaveCount(0);
+  const execution = { status: 'cancelled', duration_ms: 1500, tools: [], plan: next };
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(ok([{ id: 'q', role: 'user', content: '分析订单', execution }])),
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state: 'cancelled' } } })),
+  );
+  await expect(panel).toHaveCount(0);
+  const history = page.getByRole('button', { name: /已停止 · 计划 2\/3/ });
+  await expect(history).toHaveAttribute('aria-expanded', 'false');
+  await history.click();
+  await page.clock.runFor(500);
+  await expect(page.getByRole('list', { name: '计划步骤' })).toContainText('导出 Excel');
+  await expect(page.getByLabel('未完成')).toBeVisible();
+  await expect(page.getByLabel('进行中')).toHaveCount(0);
+});
+
+test('窄屏长计划跟随当前步骤，结束后在原回复中折叠展示', async ({ page }) => {
+  const { emit } = await startReply(page);
+  await page.setViewportSize({ width: 390, height: 740 });
+  await page.clock.runFor(500);
+  const plan: PlanStep[] = Array.from({ length: 12 }, (_, index) => ({
+    step: index === 11 ? '核对汇总表和明细的差额并导出文件' : '统计第' + (index + 1) + '批订单',
+    status: index === 11 ? 'in_progress' : 'completed',
+  }));
+  await emit('', undefined, plan);
+  const panel = page.getByRole('region', { name: '任务计划' });
+  await expect(panel.locator('[aria-current=step]')).toBeInViewport();
+  await expect(panel.getByRole('listitem').first()).not.toBeInViewport();
+  await expect(page.getByRole('textbox')).toBeInViewport();
+  await panel.getByRole('button').click();
+  await page.clock.runFor(500);
+  expect(await panel.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  const execution = {
+    status: 'completed',
+    duration_ms: 1230,
+    tools: [{ tool_call_id: '1', label: '读取文件', status: 'completed' }],
+    plan: plan.map((item) => ({ ...item, status: 'completed' })),
+  };
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(ok([{ id: 'a', role: 'assistant', content: '报表已导出', execution }])),
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state: 'completed' } } })),
+  );
+  await expect(panel).toHaveCount(0);
+  const toggle = page.getByRole('button', { name: /执行完成 · 计划 12\/12/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await page.clock.runFor(500);
+  await expect(page.getByRole('list', { name: '计划步骤' }).getByRole('listitem')).toHaveCount(12);
+  await expect(page.getByText('已读取文件')).toBeVisible();
+});

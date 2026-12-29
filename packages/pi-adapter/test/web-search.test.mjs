@@ -311,26 +311,51 @@ test('原生引用只补链接，不访问来源网页，无引用时原样返�
   assert.equal(get.mock.callCount(), 0);
 });
 
-test('连续工具错误后移除托管和本地工具，允许模型说明结果', async (t) => {
-  const attempts = [0, 1, 2].map((i) => {
-    const events = reply('');
-    const item = {
-      type: 'function_call',
-      name: 'publish_file',
-      id: 'fc_' + i,
-      call_id: 'call_' + i,
-      arguments: JSON.stringify({ name: '../invalid.csv' }),
-      status: 'completed',
-    };
-    events.splice(
-      -1,
-      0,
-      { type: 'response.output_item.added', output_index: 1, item: { ...item, arguments: '', status: 'in_progress' } },
-      { type: 'response.output_item.done', output_index: 1, item },
-    );
-    events.at(-1).response.output.push(item);
-    return events;
+function toolReply(name, args, i) {
+  const events = reply('');
+  const item = {
+    type: 'function_call',
+    name,
+    id: 'fc_' + i,
+    call_id: 'call_' + i,
+    arguments: JSON.stringify(args),
+    status: 'completed',
+  };
+  events.splice(
+    -1,
+    0,
+    { type: 'response.output_item.added', output_index: 1, item: { ...item, arguments: '', status: 'in_progress' } },
+    { type: 'response.output_item.done', output_index: 1, item },
+  );
+  events.at(-1).response.output.push(item);
+  return events;
+}
+
+test('Pi 只转发成功的计划，错误参数可更正，计划不计入工具进度', async (t) => {
+  const step = { step: '整理数据', status: 'in_progress' };
+  const plan = [step, { step: '核对结果', status: 'pending' }];
+  const requests = await mockResponses(t, [
+    toolReply('update_plan', { plan: [step, step] }, 1),
+    toolReply('update_plan', { plan: [{ ...step, step: '   ' }] }, 2),
+    toolReply('update_plan', { plan }, 3),
+    reply('已整理'),
+  ]);
+  const plans = [];
+  const result = await runPromptWithSession('分析数据', {
+    provider: 'openai',
+    onPlan: (value) => plans.push(value),
+    onTool: assert.fail,
   });
+  assert.deepEqual(plans, [plan]);
+  assert.equal(result.text, '已整理');
+  assert.match(JSON.stringify(requests[1].input), /最多只能有一个/);
+  const saved = result.snapshot.entries.filter((e) => e.message?.role === 'toolResult');
+  assert.deepEqual(saved.at(-1).message.details, { plan });
+});
+
+test('更新计划不重置连续工具错误计数，达到上限仍停止调用', async (t) => {
+  const attempts = [0, 1, 2].map((i) => toolReply('publish_file', { name: '../invalid.csv' }, i));
+  attempts.splice(1, 0, toolReply('update_plan', { plan: [{ step: '生成文件', status: 'in_progress' }] }, 3));
   const requests = await mockResponses(t, [...attempts, reply('交付失败')]);
   const create = t.mock.method(Sandbox, 'create', async () => {
     throw new Error('意外创建沙箱');
@@ -338,9 +363,9 @@ test('连续工具错误后移除托管和本地工具，允许模型说明结�
   const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }), publish: t.mock.fn() };
   const result = await runPromptWithSession('生成文件', { provider: 'openai', sandbox });
   assert.equal(result.text, '交付失败');
-  assert.equal(requests.length, 4);
-  assert.equal(requests[3].tools, undefined);
-  assert.ok(!requests[3].input.some((item) => item.type === 'additional_tools'));
-  assert.match(JSON.stringify(requests[3].input), /本轮工具已停止/);
+  assert.equal(requests.length, 5);
+  assert.equal(requests.at(-1).tools, undefined);
+  assert.ok(!requests.at(-1).input.some((item) => item.type === 'additional_tools'));
+  assert.match(JSON.stringify(requests.at(-1).input), /本轮工具已停止/);
   assert.equal(create.mock.callCount(), 0);
 });

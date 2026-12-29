@@ -1,3 +1,4 @@
+import { planTool } from './tools/plan.js';
 import { attachmentHeader } from './prompts/attachments.js';
 import { contentText } from '@earendil-works/pi-ai';
 import { parseSkillBlock, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
@@ -95,6 +96,8 @@ export function webSearchExtension(
 
     // 允许模型依据报错修正参数。连续失败时结束本轮工具调用，避免无限重试。
     pi.on('tool_result', (event) => {
+      // 更新计划不代表实际操作已恢复。
+      if (event.toolName === planTool.name && !event.isError) return;
       failures = event.isError ? failures + 1 : 0;
       if (!event.isError) return;
       const stop = turn?.closed || failures >= 3;

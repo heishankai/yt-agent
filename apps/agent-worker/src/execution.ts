@@ -1,10 +1,18 @@
-import type { ToolProgress, TurnExecution } from '@yt-agent/queue';
+import { isDeepStrictEqual } from 'node:util';
+import type { PlanStep, ReplyUpdate, ToolProgress, TurnExecution } from '@yt-agent/queue';
 
 /** 按首次调用排序。并行步骤独立计时，整轮耗时只算一次。 */
-export function trackExecution(publish?: (step: ToolProgress) => void) {
+export function trackExecution(publish?: (update: ReplyUpdate) => void) {
   const start = Date.now();
   const calls = new Map<string, ToolProgress>();
   let closed = false;
+  let plan: PlanStep[] | undefined;
+
+  function updatePlan(next: PlanStep[]) {
+    if (closed || isDeepStrictEqual(plan, next)) return;
+    plan = next;
+    publish?.({ plan });
+  }
 
   function update({ tool_call_id, label, status }: ToolProgress) {
     if (closed) return;
@@ -21,7 +29,7 @@ export function trackExecution(publish?: (step: ToolProgress) => void) {
 
   function finish(status: TurnExecution['status']): TurnExecution | null {
     closed = true;
-    if (!calls.size) return null;
+    if (!calls.size && !plan) return null;
     const now = Date.now();
     const tools = Array.from(calls.values(), (step): ToolProgress => {
       if (step.status !== 'running') return step;
@@ -31,8 +39,8 @@ export function trackExecution(publish?: (step: ToolProgress) => void) {
         duration_ms: Math.max(0, now - (step.started_at ?? now)),
       };
     });
-    return { status, duration_ms: Math.max(0, now - start), tools };
+    return { status, duration_ms: Math.max(0, now - start), tools, ...(plan && { plan }) };
   }
 
-  return { update, finish };
+  return { update, updatePlan, finish };
 }

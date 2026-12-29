@@ -19,12 +19,13 @@ async function openSession(t, config) {
   return { session, agentDir };
 }
 
-test('Worker 使用 YT Agent 提示词且只开放北京时间工具', async (t) => {
+test('Worker 使用 YT Agent 提示词且默认开放时间与计划工具', async (t) => {
   const { session } = await openSession(t);
   assert.ok(session.sessionId);
-  assert.deepEqual(session.getActiveToolNames(), ['get_current_time']);
+  assert.deepEqual(session.getActiveToolNames(), ['get_current_time', 'update_plan']);
 
   assert.match(session.systemPrompt, /你是 YT Agent/);
+  assert.match(session.systemPrompt, /update_plan/);
   assert.doesNotMatch(session.systemPrompt, /You are a coding assistant/);
 });
 

@@ -132,3 +132,39 @@ test('页面关闭后，即使状态查询刚刚返回也不会继续推送或�
   assert.equal(data.mock.callCount(), 0);
   assert.equal(close.mock.callCount(), 1);
 });
+
+test('计划只公开步骤与状态，无效计划整份丢弃，保留同批正文', () => {
+  const packet = { attempt: 1, seq: 0, delta: '正文' };
+  const step = { step: '核对表格', status: 'in_progress' };
+  const parse = (plan) => parseDelta(JSON.stringify({ ...packet, plan }));
+  assert.deepEqual(parse([{ ...step, args: '内部参数' }]), { ...packet, plan: [step] });
+  for (const invalid of [
+    [],
+    [null],
+    [step, step],
+    [{ ...step, step: ' ' }],
+    [{ ...step, step: '长'.repeat(121) }],
+    [{ ...step, status: 'failed' }],
+    Array(13).fill({ ...step, status: 'pending' }),
+  ]) {
+    assert.deepEqual(parse(invalid), packet);
+  }
+});
+
+test('恢复只发送当前尝试的最新计划，计划无需伴随正文', async () => {
+  const plan = [{ step: '生成报表', status: 'in_progress' }];
+  const stream = replyEvents(
+    { listen: () => ({ ready: Promise.resolve(), close() {} }) },
+    'reply-id',
+    async () => 'completed',
+    async () =>
+      [
+        { attempt: 1, seq: 0, delta: '', plan: [{ step: '旧计划', status: 'pending' }] },
+        { attempt: 1, seq: 1, delta: '', plan },
+        { attempt: 1, seq: 0, delta: '', plan: [{ step: '过期', status: 'pending' }] },
+      ].map((item) => JSON.stringify(item)),
+  );
+  const body = (await Array.fromAsync(stream)).join('');
+  assert.match(body, /生成报表/);
+  assert.doesNotMatch(body, /旧计划|过期/);
+});

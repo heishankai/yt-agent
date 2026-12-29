@@ -4,7 +4,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { sandboxConfig, workerConfig, type ModelProvider } from '@yt-agent/config';
 import { AgentMessage, bindAttachments, stageAttachments } from '@yt-agent/database';
-import type { ToolProgress } from '@yt-agent/queue';
+import type { ReplyUpdate } from '@yt-agent/queue';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
   'resolution-mode': 'import',
 };
@@ -72,7 +72,7 @@ export class SessionRunService {
   async run(
     task: TurnIds & { prompt: string; provider: ModelProvider; has_attachments?: boolean | undefined },
     onStart?: () => void,
-    onPreview?: (update: string | ToolProgress) => void,
+    onPreview?: (update: ReplyUpdate) => void,
     cancellation?: AbortSignal,
   ): Promise<string | null> {
     const { runPromptWithSession, referenceImages } = await import('@yt-agent/pi-adapter');
@@ -123,6 +123,7 @@ export class SessionRunService {
             onPreview?.(delta);
           },
           onTool: trace.update,
+          onPlan: trace.updatePlan,
         });
         if (attachments.length) {
           const entry = result.snapshot.entries.findLast((item) => item.id === result.user_entry_id);

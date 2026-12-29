@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { UploadFile } from 'antd';
 import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
-import type { ModelProvider, ToolProgress } from '@yt-agent/types';
+import type { ModelProvider, PlanStep, ToolProgress } from '@yt-agent/types';
 import { isNotFound, showError } from '@/utils/request';
 import { createSession, getChatModels, getChats, type SessionMessage } from '@/services/sessions';
 import { cancelPromptJob, submitPromptJob } from '@/services/jobs';
@@ -13,6 +13,7 @@ interface ChatRun {
   controller: AbortController;
   job_id?: string;
   tools?: ToolProgress[];
+  plan?: PlanStep[];
   stopping: boolean;
   uploading?: boolean;
 }
@@ -50,8 +51,12 @@ async function followReply(id: string, chat: Chat) {
   if (!run?.job_id) return;
   const { signal } = run.controller;
   try {
-    const failure = await watchReply(id, run.job_id, signal, (content, tools) => {
+    let previous = '';
+    const failure = await watchReply(id, run.job_id, signal, (content, tools, plan) => {
+      if (plan) run.plan = plan;
       if (tools) run.tools = tools;
+      if (content === previous) return;
+      previous = content;
       chat.messages = content ? [...messages, { key: run.key, role: 'assistant', content }] : messages;
     });
     signal.throwIfAborted();
@@ -240,6 +245,7 @@ export default function useChat() {
     prompt: chat?.draft ?? '',
     messages: chat?.messages ?? [],
     streaming_key: chat?.run?.key,
+    plan: chat?.run?.stopping ? undefined : chat?.run?.plan,
     tools: chat?.run?.stopping ? undefined : chat?.run?.tools,
     loading: Boolean(chat?.run),
     loadingMessages: history.loading,

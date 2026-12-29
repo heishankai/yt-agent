@@ -317,3 +317,39 @@ export const BackToBottom = styled(Button)`
   transform: translateX(-50%);
   box-shadow: 0 2px 10px #0002;
 `;
+
+export const PlanPanel = styled.section`
+  background: #f7f8fa;
+  border: 1px solid #eef0f3;
+  border-radius: 16px;
+  padding: 10px 16px;
+  margin-bottom: 8px;
+
+  .ant-think-status-wrapper {
+    width: 100%;
+  }
+
+  .ant-think-status-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  button {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+
+  .ant-think-content {
+    margin-top: 6px;
+    padding: 0;
+    border: 0;
+  }
+
+  [role='list'] {
+    position: relative;
+    max-height: min(24dvh, 200px);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+`;

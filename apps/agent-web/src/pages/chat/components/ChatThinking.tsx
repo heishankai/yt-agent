@@ -4,6 +4,7 @@ import { HistoryOutlined, ExclamationCircleOutlined, GlobalOutlined, LoadingOutl
 import { Think, ThoughtChain } from '@ant-design/x';
 import { theme, Typography } from 'antd';
 import type { ToolProgress, TurnExecution } from '@yt-agent/types';
+import { PlanSteps, planCount } from './ChatPlan';
 import { ThinkingStatus, ExecutionToggle } from '../styled';
 
 const toolStatus = {
@@ -76,9 +77,17 @@ function Steps({ tools, live }: { tools: ToolProgress[]; live: boolean }) {
 
 const summaries = { completed: '执行完成', cancelled: '已停止', failed: '执行失败' };
 
+function executionTitle({ status, plan, tools, duration_ms }: TurnExecution) {
+  const incomplete = plan?.some((item) => item.status !== 'completed');
+  const result = status === 'completed' && incomplete ? '执行结束' : summaries[status];
+  const progress = plan?.length ? `计划 ${planCount(plan)}` : `${tools.length} 步`;
+  return `${result} · ${progress} · 用时 ${duration(duration_ms)}`;
+}
+
 function ChatThinking({ tools = [], execution }: { tools?: ToolProgress[]; execution?: TurnExecution | null }) {
   const [expanded, setExpanded] = useState(!execution);
-  if (!tools.length) {
+  const plan = execution?.plan;
+  if (!tools.length && !plan?.length) {
     return (
       <ThinkingStatus role="status">
         <ThoughtChain.Item variant="text" title="正在思考…" blink />
@@ -86,12 +95,10 @@ function ChatThinking({ tools = [], execution }: { tools?: ToolProgress[]; execu
     );
   }
 
-  const progress = <Steps tools={tools} live={!execution} />;
+  const progress = tools.length ? <Steps tools={tools} live={!execution} /> : null;
   if (!execution && tools.every(({ label }) => label === '联网搜索')) return progress;
   const failed = tools.filter(({ status }) => status === 'failed').length;
-  const title = execution
-    ? `${summaries[execution.status]} · ${tools.length} 步 · 用时 ${duration(execution.duration_ms)}`
-    : `工具调用（${tools.length}）`;
+  const title = execution ? executionTitle(execution) : `工具调用（${tools.length}）`;
   return (
     <Think
       expanded={expanded}
@@ -101,10 +108,18 @@ function ChatThinking({ tools = [], execution }: { tools?: ToolProgress[]; execu
       title={
         <ExecutionToggle type="text" size="small" aria-expanded={expanded}>
           {title}
-          {failed > 0 && <Typography.Text type="danger">{failed} 步失败</Typography.Text>}
+          {failed > 0 && (
+            <Typography.Text type="danger">
+              {failed} {plan?.length ? '次工具调用失败' : '步失败'}
+            </Typography.Text>
+          )}
         </ExecutionToggle>
       }
     >
+      {!!plan?.length && <PlanSteps plan={plan} />}
+      {!!plan?.length && tools.length > 0 && (
+        <Typography.Text type="secondary">工具调用（{tools.length}）</Typography.Text>
+      )}
       {progress}
     </Think>
   );

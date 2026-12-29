@@ -107,6 +107,7 @@ const ChatSider = ({ chat }: ChatSiderProps) => {
     <SiderStyled
       width={280}
       collapsedWidth={72}
+      breakpoint="xs"
       trigger={null}
       collapsible
       collapsed={collapsed}

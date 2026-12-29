@@ -4,6 +4,7 @@ import type { PreviewFile } from './preview';
 import { Layout, Typography, Flex, Drawer, Splitter, Spin } from 'antd';
 import ChatSider from './components/ChatSider';
 import ChatWelcome from './components/ChatWelcome';
+import ChatPlan from './components/ChatPlan';
 import ChatSender from './components/ChatSender';
 import ChatMessages from './components/ChatMessages';
 
@@ -44,6 +45,7 @@ function Conversation({ chat }: { chat: ReturnType<typeof useChat> }) {
           <Flex vertical gap={16} style={{ height: '100%', paddingBottom: 24 }}>
             <ChatMessages chat={chat} onPreview={open} />
             <Flex vertical style={{ width: 'min(800px, 100% - 48px)', alignSelf: 'center' }}>
+              {!!chat.plan?.length && <ChatPlan key={chat.streaming_key} plan={chat.plan} />}
               <ChatSender chat={chat} />
             </Flex>
           </Flex>
