@@ -1,3 +1,7 @@
+export { lockMemories, saveMemory } from './memories';
+export { MemoryUndo1798700000000 } from './migrations/1798700000000-MemoryUndo';
+export { AgentMemory } from './entities/agent/agent-memory.entity';
+export { PersonalMemories1798600000000 } from './migrations/1798600000000-PersonalMemories';
 export { AgentSession } from './entities/agent/agent-session.entity';
 export { AgentMessage } from './entities/agent/agent-message.entity';
 export { AgentMessageAttachment } from './entities/agent/agent-message-attachment.entity';

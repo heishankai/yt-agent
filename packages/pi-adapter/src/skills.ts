@@ -6,6 +6,7 @@ import { join, relative, sep } from 'node:path';
 import { sandboxCwd, writeFile } from './sandbox/inputs.js';
 
 export const skillRoot = sandboxCwd + '/skills/';
+const builtInDir = join(import.meta.dirname, 'skills');
 const resourceDirs = new Set(['references', 'scripts', 'assets']);
 const safeFile = /^[\p{L}\d_-][\p{L}\d_.-]*$/u;
 const safeDir = /^[\p{L}\d_-]+$/u;
@@ -27,12 +28,22 @@ function* skillFiles(root: string) {
   }
 }
 
-function loadCatalog(root: string) {
-  const entries = [...skillFiles(root)];
-  const skillPaths = entries.filter((file) => !file.dir).map((file) => file.source);
+function loadCatalog(root?: string) {
+  const entries = [...skillFiles(builtInDir)];
+  if (root) {
+    // 整个技能只来自一个目录，避免同名外部脚本混入内置技能。
+    const reserved = new Set(entries.map(({ name }) => name));
+    for (const file of skillFiles(root)) {
+      if (!reserved.has(file.name)) entries.push(file);
+    }
+  }
+  const skillPaths = entries
+    .filter((file) => !file.dir)
+    .map((file) => file.source)
+    .sort();
   const files = new Map(entries.map((file) => [file.path, file]));
   const uploads = entries.filter(({ dir }) => dir === 'scripts' || dir === 'assets');
-  const resources = loadSkills({ cwd: root, agentDir: root, skillPaths, includeDefaults: false });
+  const resources = loadSkills({ cwd: builtInDir, agentDir: builtInDir, skillPaths, includeDefaults: false });
   for (const skill of resources.skills) {
     skill.baseDir = skillRoot + skill.name;
     const path = skill.baseDir + '/SKILL.md';
@@ -47,8 +58,7 @@ let cached: ReturnType<typeof loadCatalog> | undefined;
 
 /** Worker 共享只读清单，每轮独立记录激活和同步状态。 */
 export function createTurnSkills(root?: string) {
-  if (!root) return;
-  if (cached?.root !== root) cached = loadCatalog(root);
+  if (!cached || cached.root !== root) cached = loadCatalog(root);
   const { resources, files, skills, uploads } = cached;
   if (!skills.size) return;
 

@@ -42,6 +42,7 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
     { step: '查询北京时间', status: 'in_progress' },
     { step: '核对送达日期', status: 'pending' },
   ];
+  const preference = '运费按周汇总';
   let requests = 0;
   const model = createServer(async (req, res) => {
     requests++;
@@ -51,6 +52,21 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const send = (delta, finish_reason = null) =>
       res.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+    if (last.role === 'user' && last.content[0]?.text === '以后运费按周汇总') {
+      const args = { action: 'add', content: preference };
+      const call = {
+        index: 0,
+        id: 'save',
+        type: 'function',
+        function: { name: 'save_memory', arguments: JSON.stringify(args) },
+      };
+      send({ role: 'assistant', tool_calls: [call] }, 'tool_calls');
+      return res.end('data: [DONE]\n\n');
+    }
+    if (last.role === 'user' && last.content.at(-1)?.text === '如何汇总？') {
+      send({ role: 'assistant', content: body.includes(preference) ? '每周' : '未指定' }, 'stop');
+      return res.end('data: [DONE]\n\n');
+    }
     if (last.role === 'user' && last.content[0]?.text === '现在几点？') {
       const update = {
         index: 0,
@@ -232,6 +248,30 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
       assert.deepEqual(history.data.at(-1).execution.plan, plan);
     });
 
+    await t.test('自然表达自动保存，跨会话可用，并发撤销只生效一次', async () => {
+      const ask = async (prompt) => {
+        const session = await post(base);
+        const url = base + '/' + session.id;
+        const job = await post(url + '/runs', { prompt });
+        const frames = await Array.fromAsync(events(await get(url + '/runs/' + job.job_id + '/stream')));
+        assert.equal(frames.at(-1).state, 'completed');
+        return (await (await get(url + '/messages')).json()).data.at(-1);
+      };
+      const list = async () => (await (await get(base + '/memories')).json()).data;
+      const reply = await ask('以后运费按周汇总');
+      const [saved] = await list();
+      assert.equal(saved.content, preference);
+      assert.deepEqual(reply.execution.memory_event, { action: 'saved', id: saved.id });
+      assert.equal((await ask('如何汇总？')).content, '每周');
+      const undo = () =>
+        fetch(base + '/' + reply.session_id + '/messages/' + reply.id + '/memory/undo', { method: 'POST' }).then(
+          (r) => r.status,
+        );
+      assert.deepEqual((await Promise.all([undo(), undo()])).sort(), [204, 409]);
+      assert.deepEqual(await list(), []);
+      assert.equal((await ask('如何汇总？')).content, '未指定');
+    });
+
     // 收到停止确认后，原有预览连接和新连接都应正常结束。
     gate = Promise.withResolvers();
     const runs = base + '/' + other.id + '/runs';
@@ -259,6 +299,7 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
               [tenant],
             );
           }
+          await tx.query('DELETE FROM agent.memories WHERE tenant_id=$1', [tenant]);
           await tx.query('DELETE FROM agent.sessions WHERE tenant_id=$1', [tenant]);
         });
     } finally {

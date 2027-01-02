@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { MEMORY_LIMIT } from '@yt-agent/constants';
 import { ObjectStorage } from '@yt-agent/storage';
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { sandboxConfig, workerConfig, type ModelProvider } from '@yt-agent/config';
-import { AgentMessage, bindAttachments, stageAttachments } from '@yt-agent/database';
+import { saveMemory, type AgentMemory, AgentMessage, bindAttachments, stageAttachments } from '@yt-agent/database';
 import type { ReplyUpdate } from '@yt-agent/queue';
 import type { PiSessionSnapshot, runPromptWithSession } from '@yt-agent/pi-adapter' with {
   'resolution-mode': 'import',
@@ -35,6 +36,7 @@ interface TurnIds {
  * 锁定会话时读取的归属信息和 Pi 续聊位置。
  */
 interface StoredSession {
+  memories: Pick<AgentMemory, 'id' | 'content'>[];
   reference_id: string | null;
   // 会话所属租户。
   tenant_id: string;
@@ -124,6 +126,7 @@ export class SessionRunService {
           },
           onTool: trace.update,
           onPlan: trace.updatePlan,
+          memories: prepared.memories,
         });
         if (attachments.length) {
           const entry = result.snapshot.entries.findLast((item) => item.id === result.user_entry_id);
@@ -133,13 +136,15 @@ export class SessionRunService {
         return { result, savedCount, outputIds };
       });
 
-      const execution = trace.finish(result.cancelled ? 'cancelled' : 'completed');
       await retrySave((retry) =>
         this.dataSource.transaction(async (tx) => {
           // 提交后连接中断时，先确认上一笔事务是否已经生效。
           if (retry && (await this.findReply(tx, ids))) return;
           await lease.finish(tx, prepared.leaf_entry_id);
           await this.saveSnapshot(tx, session_id, result.snapshot, savedCount);
+          const memory =
+            result.memory && (await saveMemory(tx, prepared, ids.reply_message_id, result.memory, MEMORY_LIMIT.count));
+          const execution = trace.finish(result.cancelled ? 'cancelled' : 'completed', memory);
           await this.saveMessages(tx, ids, result, execution);
           if (!result.cancelled && !(await bindAttachments(tx, session_id, ids.reply_message_id, outputIds))) {
             throw new Error('无法关联本轮生成的文件');
@@ -188,9 +193,12 @@ export class SessionRunService {
   private async lockSession(tx: EntityManager, session_id: string, user_message_id?: string): Promise<StoredSession> {
     const [session] = await tx.query<StoredSession[]>(
       `SELECT tenant_id, principal_id, pi_header, leaf_entry_id,
+         ARRAY(SELECT json_build_object('id', m.id, 'content', m.content)
+               FROM agent.memories m WHERE m.tenant_id=s.tenant_id AND m.principal_id=s.principal_id
+               ORDER BY m.created_at, m.id LIMIT $3) AS memories,
          (SELECT reference_id FROM agent.messages WHERE session_id=$1 AND id=$2 AND role='user') AS reference_id
-       FROM agent.sessions WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED`,
-      [session_id, user_message_id],
+       FROM agent.sessions s WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED`,
+      [session_id, user_message_id, MEMORY_LIMIT.count],
     );
     if (session) return session;
 

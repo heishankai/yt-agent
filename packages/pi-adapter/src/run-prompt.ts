@@ -1,6 +1,6 @@
 import { contentText } from '@earendil-works/pi-ai';
 import type { AgentSession, SessionStats } from '@earendil-works/pi-coding-agent';
-import type { PlanStep } from '@yt-agent/types';
+import type { MemoryChange, PlanStep } from '@yt-agent/types';
 import { planTool } from './tools/plan.js';
 import { preparePrompt } from './prompts/attachments.js';
 import type { TurnSandbox } from './sandbox/fc.js';
@@ -13,6 +13,7 @@ interface PromptOptions extends PiSessionOptions {
 
 /** Worker 用本轮的 Pi 节点 ID 关联消息，用完整快照恢复会话。 */
 interface PromptResult {
+  memory?: MemoryChange;
   text: string;
   cancelled: boolean;
   user_entry_id: string;
@@ -32,7 +33,8 @@ export async function runPrompt(prompt: string, options: Pick<PromptOptions, 'pr
 export async function runPromptWithSession(prompt: string, options: PromptOptions = {}): Promise<PromptResult> {
   if (!prompt.trim()) throw new Error('prompt 不能为空');
 
-  return withPiSession(options, async (session, turn) => {
+  return withPiSession(options, async (session, turn, memory) => {
+    if (memory) memory.prompt = prompt;
     const previousLeaf = session.sessionManager.getLeafId();
     const before = session.getSessionStats().tokens;
     const { text, cancelled, model_id } = await sendPrompt(session, prompt, options, turn);
@@ -40,6 +42,7 @@ export async function runPromptWithSession(prompt: string, options: PromptOption
     return {
       text,
       cancelled,
+      ...(!cancelled && memory?.change && { memory: memory.change }),
       ...readTurn(session.sessionManager, previousLeaf),
       usage: readUsage(session, before, model_id),
     };
@@ -90,6 +93,7 @@ function subscribe(session: AgentSession, { signal, onTextDelta, onTool, onPlan 
       return;
     }
     if (event.type !== 'tool_execution_start' && event.type !== 'tool_execution_end') return;
+    if (event.toolName === 'save_memory') return;
     if (event.toolName === planTool.name) {
       if (event.type === 'tool_execution_end' && !event.isError) onPlan?.(event.result.details.plan);
       return;

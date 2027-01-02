@@ -3,7 +3,14 @@ import type { UploadFile } from 'antd';
 import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
 import type { ModelProvider, PlanStep, ToolProgress } from '@yt-agent/types';
 import { isNotFound, showError } from '@/utils/request';
-import { createSession, getChatModels, getChats, type SessionMessage } from '@/services/sessions';
+import {
+  undoMemory,
+  deleteMemory,
+  createSession,
+  getChatModels,
+  getChats,
+  type SessionMessage,
+} from '@/services/sessions';
 import { cancelPromptJob, submitPromptJob } from '@/services/jobs';
 import { attachmentCards, uploadAttachments } from '@/services/attachments';
 import { readMessages, watchReply, type ChatMessage } from '@/services/chat';
@@ -90,6 +97,14 @@ export default function useChat() {
   const { models, model, updateModels } = useChatModels(session_id);
   const chats = useReactive<Record<string, Chat>>({ '': { draft: '', messages: [] } });
   const chat = chats[session_id];
+
+  function clearMemory(id: string) {
+    for (const item of Object.values(chats)) {
+      for (const { execution } of item.messages) {
+        if (execution?.memory_event?.id === id) delete execution.memory_event;
+      }
+    }
+  }
 
   function selectModel(provider: ModelProvider) {
     if (!chat?.run) updateModels({ [session_id]: provider });
@@ -232,6 +247,15 @@ export default function useChat() {
     selectModel,
     handleSelect,
     handleDeleted,
+    async handleMemory(message_id: string) {
+      const reply = chats[session_id]?.messages.find(({ key }) => key === message_id);
+      const event = reply?.execution?.memory_event;
+      if (!event) return;
+      if (event.action === 'forget') await deleteMemory(event.id);
+      else await undoMemory(session_id, message_id);
+      clearMemory(event.id);
+    },
+    clearMemory,
     isRunning: (id: string) => Boolean(chats[id]?.run),
     handleSubmit,
     reference: chat?.reference,

@@ -1,6 +1,13 @@
 import { request } from '@umijs/max';
 import { API_PREFIX } from '@yt-agent/constants';
-import type { ApiResponse, ChatModel, ModelProvider, MessageAttachment, TurnExecution } from '@yt-agent/types';
+import type {
+  ApiResponse,
+  PersonalMemory,
+  ChatModel,
+  ModelProvider,
+  MessageAttachment,
+  TurnExecution,
+} from '@yt-agent/types';
 
 export async function getChatModels(): Promise<ChatModel[]> {
   const res = await request<ApiResponse<ChatModel[]>>(`${API_PREFIX}/sessions/models`);
@@ -82,4 +89,20 @@ export function deleteSession(session_id: string) {
   return request<void>(`${API_PREFIX}/sessions/${encodeURIComponent(session_id)}`, {
     method: 'DELETE',
   });
+}
+
+export async function getMemories() {
+  const res = await request<ApiResponse<PersonalMemory[]>>(`${API_PREFIX}/sessions/memories`);
+  return res.data ?? [];
+}
+
+export function deleteMemory(id: string) {
+  return request<void>(`${API_PREFIX}/sessions/memories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function undoMemory(session_id: string, message_id: string) {
+  return request<void>(
+    `${API_PREFIX}/sessions/${encodeURIComponent(session_id)}/messages/${encodeURIComponent(message_id)}/memory/undo`,
+    { method: 'POST' },
+  );
 }

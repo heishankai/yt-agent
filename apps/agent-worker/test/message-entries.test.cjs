@@ -662,10 +662,13 @@ test('仅复用本会话已绑定的原件与成品，换沙箱后按需导入�
   );
   await send(one.id, '把刚才的文件增加一列', original.id);
   const tool = tools[2].find((item) => item.function.name === 'import_history_file');
-  assert.match(tool.function.description, /用户明确选定/);
-  assert.equal(tool.function.parameters.properties.file_number.maximum, 1);
+  assert.doesNotMatch(tool.function.description, /用户明确选定|订单.csv/);
+  const context = JSON.stringify(modelRequests[2].at(-1));
+  assert.match(context, /用户明确选定的历史附件/);
+  assert.equal(context.match(/订单\.csv/g)?.length, 1);
   await send(other.id, '你好');
   await send(other.id, '读取刚才的文件');
+  assert.doesNotMatch(JSON.stringify(modelRequests.slice(5)), /订单\.csv/);
   assert.equal(make.mock.callCount(), 2);
   assert.equal(imports[1].get('/home/user/history/1.csv'), 'original');
   assert.equal(storage.put.mock.callCount(), 2);
@@ -725,4 +728,62 @@ test('仅更新计划也保存到本轮执行记录，下一轮普通聊天不�
   assert.deepEqual(execution.plan, plan);
   assert.deepEqual(execution.tools, []);
   assert.equal(await send('你好'), null);
+});
+
+test('个人偏好按身份跨会话读取，只进入本轮模型请求；自动更新与回复一同落库', async (t) => {
+  const owner = { tenant_id: randomUUID(), principal_id: randomUUID() };
+  const previous = '偏好按周汇总成本';
+  const content = '偏好按月汇总成本';
+  const tool_calls = [
+    {
+      index: 0,
+      id: 'memory',
+      type: 'function',
+      function: { name: 'save_memory', arguments: JSON.stringify({ action: 'edit', index: 1, content }) },
+    },
+  ];
+  const { runner, sessions, messages, processor, modelRequests, tools } = await setup(t, (i) =>
+    i === 0 ? { tool_calls } : '已收到',
+  );
+  const { id: session_id } = await sessions.save(owner);
+  const [saved] = await runner.query(
+    'INSERT INTO agent.memories(tenant_id, principal_id, content, source_message_id) VALUES ($1,$2,$3,$4) RETURNING id',
+    [owner.tenant_id, owner.principal_id, previous, randomUUID()],
+  );
+  async function send(id, prompt) {
+    const user = await messages.save({ session_id: id, role: 'user', content: prompt });
+    const reply_message_id = randomUUID();
+    await processor.process({
+      name: 'prompt',
+      data: { session_id: id, user_message_id: user.id, reply_message_id, prompt, provider: 'qwen' },
+    });
+    return (await messages.findOneByOrFail({ id: reply_message_id })).execution;
+  }
+  const execution = await send(session_id, '我现在偏好按月汇总成本');
+  assert.ok(tools[0].some((tool) => tool.function.name === 'save_memory'));
+  assert.equal(execution.memory_event.action, 'saved');
+  const updated = execution.memory_event.id;
+  assert.notEqual(updated, saved.id);
+  assert.deepEqual(execution.tools, []);
+  assert.equal(modelRequests.length, 2);
+  for (const request of modelRequests) {
+    const payload = JSON.stringify(request);
+    assert.equal(payload.split(previous).length, 2);
+    assert.ok(!payload.includes(saved.id));
+  }
+  const entries = await runner.query('SELECT payload FROM agent.session_entries WHERE session_id=$1', [session_id]);
+  assert.ok(!JSON.stringify(entries).includes(previous));
+  const other = await sessions.save(owner);
+  await send(other.id, '生成报表');
+  assert.ok(JSON.stringify(modelRequests.at(-1)).includes(content));
+  for (const scope of [
+    { ...owner, tenant_id: randomUUID() },
+    { ...owner, principal_id: randomUUID() },
+  ]) {
+    await send((await sessions.save(scope)).id, '我的偏好');
+    assert.ok(!JSON.stringify(modelRequests.at(-1)).includes(content));
+  }
+  await runner.query('DELETE FROM agent.memories WHERE id=$1', [updated]);
+  await send(other.id, '重新生成');
+  assert.ok(!JSON.stringify(modelRequests.at(-1)).includes(content));
 });

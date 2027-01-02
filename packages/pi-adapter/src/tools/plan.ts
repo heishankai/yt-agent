@@ -13,7 +13,8 @@ const stepSchema = Type.Object(
 export const planTool = defineTool({
   name: 'update_plan',
   label: '更新任务计划',
-  description: '替换本轮复杂任务的完整计划，按执行顺序列出步骤，最多一项进行中。',
+  description:
+    '仅在计划或进度变化时提交完整计划，尽量与下一项操作同轮调用。通常列 3 至 6 个简短、可验证的目标，最多一项进行中。确认结果后才标记完成，受阻时保留未完成项。不得包含推理、敏感信息或工具参数，正文无需重复。',
   executionMode: 'sequential',
   parameters: Type.Object(
     {

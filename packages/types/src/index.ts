@@ -21,7 +21,19 @@ export interface PlanStep {
   status: 'pending' | 'in_progress' | 'completed';
 }
 
+export interface PersonalMemory {
+  id: string;
+  content: string;
+}
+
+/** Pi 仅引用本轮可见的记忆版本。 */
+export type MemoryChange =
+  | { action: 'add'; content: string }
+  | { action: 'edit'; id: string; content: string }
+  | { action: 'delete'; id: string };
+
 export interface TurnExecution {
+  memory_event?: { id: string; action: 'saved' | 'forget' };
   plan?: PlanStep[];
   status: Exclude<ToolProgress['status'], 'running'>;
   duration_ms: number;

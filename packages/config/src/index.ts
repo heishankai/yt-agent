@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import type { ChatModel, ModelProvider } from '@yt-agent/types';
+
 export type { ModelProvider };
 
 type Env = NodeJS.ProcessEnv;
@@ -11,24 +12,32 @@ function setting(env: Env, name: string, fallback?: string): string {
   return value;
 }
 
-/** 校验 TCP 端口；HTTP 监听允许使用 0 申请临时端口。 */
-function port(env: Env, name: string, fallback: number, min = 1): number {
+/** 默认只接受正整数，端口可指定上下界。 */
+function integer(env: Env, name: string, fallback: number, range?: [number, number]) {
   const raw = setting(env, name, String(fallback)).trim();
   const value = Number(raw);
-  if (!/^\d+$/.test(raw) || value < min || value > 65535) {
-    throw new Error(`${name} 必须是 ${min} 到 65535 之间的整数`);
+  const [min, max] = range ?? [1, Number.MAX_SAFE_INTEGER];
+  if (!/^\d+$/.test(raw) || value < min || value > max) {
+    throw new Error(range ? `${name} 必须是 ${min} 到 ${max} 之间的整数` : `${name} 必须是正整数`);
   }
   return value;
 }
 
-/** 读取 API 的 HTTP 监听端口。 */
+function port(env: Env, name: string, fallback: number, min = 1) {
+  return integer(env, name, fallback, [min, 65535]);
+}
+
+/** HTTP 允许使用 0 申请临时端口。 */
 export function apiPort(env: Env = process.env) {
   return port(env, 'PORT', 3000, 0);
 }
 
 /** 读取队列生产者和消费者共用的 Redis 连接参数。 */
 export function redisConfig(env: Env = process.env) {
-  return { host: setting(env, 'REDIS_HOST', '127.0.0.1'), port: port(env, 'REDIS_PORT', 6379) };
+  return {
+    host: setting(env, 'REDIS_HOST', '127.0.0.1'),
+    port: port(env, 'REDIS_PORT', 6379),
+  };
 }
 
 /** 读取服务和迁移命令共用的数据库连接参数。 */
@@ -39,6 +48,36 @@ export function postgresConfig(env: Env = process.env) {
     username: setting(env, 'POSTGRES_USER', 'yt_agent'),
     database: setting(env, 'POSTGRES_DB', 'yt_agent'),
     password: setting(env, 'POSTGRES_PASSWORD'),
+  };
+}
+
+/** 每个 Worker 的容量和跨 Worker 共享的用户限额。 */
+export function workerConfig(env: Env = process.env) {
+  return {
+    db_pool_size: integer(env, 'WORKER_DB_POOL_SIZE', 10),
+    concurrency: integer(env, 'WORKER_CONCURRENCY', 100),
+    max_active_chats_per_user: integer(env, 'MAX_ACTIVE_CHATS_PER_USER', 5),
+  };
+}
+
+/** 只有 Worker 配置了 FC 专用密钥才开放沙箱工具，地域同时确定控制面和数据面。 */
+export function sandboxConfig(env: Env = process.env) {
+  const api_key = env.FC_SANDBOX_API_KEY?.trim();
+  if (!api_key) return undefined;
+
+  const region = setting(env, 'FC_SANDBOX_REGION', 'cn-hangzhou').trim();
+  if (!/^[a-z]+(-[a-z0-9]+)+$/.test(region)) throw new Error('FC_SANDBOX_REGION 必须是阿里云地域 ID');
+  if (env.E2B_SANDBOX_URL) throw new Error('FC 云沙箱不允许覆盖 E2B_SANDBOX_URL');
+
+  const skills_dir = env.PI_SKILLS_DIR?.trim();
+  if (skills_dir && !isAbsolute(skills_dir)) throw new Error('PI_SKILLS_DIR 必须是绝对路径');
+
+  return {
+    api_key,
+    ...(skills_dir && { skills_dir }),
+    domain: `${region}.e2b.fc.aliyuncs.com`,
+    ...(env.FC_SANDBOX_OFFICE_BUNDLE && { office_bundle: env.FC_SANDBOX_OFFICE_BUNDLE }),
+    template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
   };
 }
 
@@ -62,6 +101,15 @@ const providers: Record<ModelProvider, ProviderConfig> = {
   qwen: { name: '千问', prefix: '', piProvider: 'dashscope' },
 };
 
+const providerOrder = Object.keys(providers) as ModelProvider[];
+
+// 兼容代理须显式开启搜索，百炼仅对支持 Responses 的千问模型默认开启。
+function supportsQwenSearch(host: string, modelId: string) {
+  const bailian = host.endsWith('.maas.aliyuncs.com') || /^dashscope(-intl|-us)?\.aliyuncs\.com$/.test(host);
+  if (!bailian) return false;
+  return /^qwen-(plus|flash)$/.test(modelId) || /^qwen(3\.[5-8]|4)-(plus|max|flash)(-|$)/.test(modelId);
+}
+
 function readModelConfig(env: Env, provider: ModelProvider) {
   const { prefix, piProvider, defaultUrl, defaultModel } = providers[provider];
   const baseUrl = setting(env, prefix + 'BASE_URL', defaultUrl).trim();
@@ -71,84 +119,34 @@ function readModelConfig(env: Env, provider: ModelProvider) {
   }
   setting(env, prefix + 'API_KEY');
   const modelId = setting(env, prefix + 'MODAL', defaultModel).trim();
-  // 仅对百炼支持 Responses 的千问模型默认开启，其他兼容服务保留原有聊天接口。
-  const bailian =
-    (url.hostname.endsWith('.maas.aliyuncs.com') || /^dashscope(-intl|-us)?\.aliyuncs\.com$/.test(url.hostname)) &&
-    /^qwen(?:(?:3\.[5-8]|4)-(?:plus|max|flash)(?:-|$)|-(?:plus|flash)$)/.test(modelId);
-  const web_search =
-    provider === 'openai'
-      ? setting(env, 'OPENAI_WEB_SEARCH', 'true').trim() === 'true'
-      : setting(env, 'QWEN_WEB_SEARCH', String(bailian)).trim() === 'true';
+  const defaultSearch = provider === 'openai' || supportsQwenSearch(url.hostname, modelId);
+  const searchKey = `${provider.toUpperCase()}_WEB_SEARCH`;
+  const web_search = setting(env, searchKey, String(defaultSearch)).trim() === 'true';
   return { baseUrl, modelId, piProvider, web_search };
+}
+
+function tryReadModelConfig(env: Env, provider: ModelProvider) {
+  try {
+    return readModelConfig(env, provider);
+  } catch {
+    return undefined;
+  }
 }
 
 /** 浏览器只接收选项和配置状态。 */
 export function chatModels(env: Env = process.env): ChatModel[] {
-  return (Object.keys(providers) as ModelProvider[]).map((provider) => {
-    const name = providers[provider].name;
-    try {
-      const { modelId } = readModelConfig(env, provider);
-      return { provider, name, model_id: modelId, available: true };
-    } catch {
-      return { provider, name, model_id: '', available: false };
-    }
+  return providerOrder.map((provider) => {
+    const config = tryReadModelConfig(env, provider);
+    return { provider, name: providers[provider].name, model_id: config?.modelId ?? '', available: !!config };
   });
 }
 
-/** 显式选择的模型配置有误时直接报错，避免把对话发送给其他服务。 */
+/** 显式选择时直接校验，避免把对话发送给其他服务。 */
 export function modelConfig(env: Env = process.env, provider?: ModelProvider) {
-  const selected = provider ?? chatModels(env).find((item) => item.available)?.provider;
-  if (!selected) throw new Error('请配置 OpenAI 或千问模型');
-  return readModelConfig(env, selected);
-}
-
-/**
- * 读取正整数并发限制，拒绝零、小数和含非数字字符的配置。
- * @param env 进程环境变量。
- * @param name 需要读取的配置名。
- * @param fallback 未配置时采用的默认值。
- * @returns 校验通过的并发数。
- * @throws 配置不合法时阻止 Worker 启动。
- */
-function concurrencyLimit(env: Env, name: string, fallback: number): number {
-  const raw = setting(env, name, String(fallback)).trim();
-  const value = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1) {
-    throw new Error(`${name} 必须是正整数`);
+  if (provider != null) return readModelConfig(env, provider);
+  for (const candidate of providerOrder) {
+    const config = tryReadModelConfig(env, candidate);
+    if (config) return config;
   }
-  return value;
-}
-
-/**
- * 读取单个 Worker 的任务上限和跨 Worker 共享的每用户上限。
- * @param env 进程环境变量。
- * @returns Worker 启动时使用的并发配置。
- */
-export function workerConfig(env: Env = process.env) {
-  return {
-    db_pool_size: concurrencyLimit(env, 'WORKER_DB_POOL_SIZE', 10),
-    concurrency: concurrencyLimit(env, 'WORKER_CONCURRENCY', 100),
-    max_active_chats_per_user: concurrencyLimit(env, 'MAX_ACTIVE_CHATS_PER_USER', 5),
-  };
-}
-
-/** 只有 Worker 配置了 FC 专用密钥才开放沙箱工具，地域同时确定控制面和数据面。 */
-export function sandboxConfig(env: Env = process.env) {
-  const api_key = env.FC_SANDBOX_API_KEY?.trim();
-  if (!api_key) return undefined;
-
-  const region = setting(env, 'FC_SANDBOX_REGION', 'cn-hangzhou').trim();
-  if (!/^[a-z]+(-[a-z0-9]+)+$/.test(region)) throw new Error('FC_SANDBOX_REGION 必须是阿里云地域 ID');
-  if (env.E2B_SANDBOX_URL) throw new Error('FC 云沙箱不允许覆盖 E2B_SANDBOX_URL');
-
-  const skills_dir = env.PI_SKILLS_DIR?.trim();
-  if (skills_dir && !isAbsolute(skills_dir)) throw new Error('PI_SKILLS_DIR 必须是绝对路径');
-
-  return {
-    api_key,
-    ...(skills_dir && { skills_dir }),
-    domain: `${region}.e2b.fc.aliyuncs.com`,
-    ...(env.FC_SANDBOX_OFFICE_BUNDLE && { office_bundle: env.FC_SANDBOX_OFFICE_BUNDLE }),
-    template: setting(env, 'FC_SANDBOX_TEMPLATE', 'code-interpreter-v1').trim(),
-  };
+  throw new Error('请配置 OpenAI 或千问模型');
 }

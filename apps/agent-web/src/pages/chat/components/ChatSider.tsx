@@ -1,3 +1,4 @@
+import { MemoryButton } from './ChatMemory';
 import { useState } from 'react';
 import { Button, Flex, Typography, Menu, Avatar, Space, Spin, theme, Popconfirm } from 'antd';
 import { Conversations, type ConversationsProps } from '@ant-design/x';
@@ -189,7 +190,12 @@ const ChatSider = ({ chat }: ChatSiderProps) => {
           <Typography.Text hidden={collapsed}>黑山老妖</Typography.Text>
         </Space>
 
-        <Button hidden={collapsed} type="text" icon={<BellOutlined />} />
+        {!collapsed && (
+          <Space size={0}>
+            <MemoryButton onDelete={chat.clearMemory} />
+            <Button type="text" icon={<BellOutlined />} />
+          </Space>
+        )}
       </SiderFooterStyled>
     </SiderStyled>
   );

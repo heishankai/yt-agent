@@ -196,6 +196,9 @@ importers:
       '@yt-agent/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@yt-agent/constants':
+        specifier: workspace:*
+        version: link:../../packages/constants
       '@yt-agent/database':
         specifier: workspace:*
         version: link:../../packages/database

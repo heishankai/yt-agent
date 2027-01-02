@@ -5,6 +5,8 @@ const { apiPort, redisConfig, postgresConfig, modelConfig, chatModels } = requir
 test('端口使用开发默认值并拒绝无效值，HTTP 允许动态分配', () => {
   assert.equal(apiPort({}), 3000);
   assert.equal(apiPort({ PORT: '0' }), 0);
+  assert.equal(apiPort({ PORT: ' 65535 ' }), 65535);
+  assert.throws(() => apiPort({ PORT: '65536' }), /PORT/);
   assert.deepEqual(redisConfig({}), { host: '127.0.0.1', port: 6379 });
   for (const raw of ['0', '65536', '', '1.5', '12x']) {
     assert.throws(() => redisConfig({ REDIS_PORT: raw }), /REDIS_PORT/);
@@ -48,6 +50,8 @@ test('千问按百炼模型默认开启搜索，可独立关闭或为兼容代�
   );
   assert.equal(modelConfig({ ...env, QWEN_WEB_SEARCH: 'false' }).web_search, false);
   assert.equal(modelConfig({ ...env, MODAL: 'qwen-max' }).web_search, false);
+  assert.equal(modelConfig({ ...env, MODAL: 'qwen4-max-latest' }).web_search, true);
+  assert.equal(modelConfig({ ...env, MODAL: 'qwen-plus-latest' }).web_search, false);
   const proxy = { ...env, BASE_URL: 'https://example.org/v1' };
   assert.equal(modelConfig(proxy).web_search, false);
   assert.equal(modelConfig({ ...proxy, QWEN_WEB_SEARCH: 'true' }).web_search, true);
@@ -58,7 +62,26 @@ test('默认优先 OpenAI，未配置时使用千问，显式选择时保持原�
   assert.equal(modelConfig(env).piProvider, 'openai');
   assert.equal(modelConfig(env, 'qwen').piProvider, 'dashscope');
   assert.equal(modelConfig({ ...env, OPENAI_API_KEY: '' }).piProvider, 'dashscope');
+  const invalid = { ...env, OPENAI_BASE_URL: 'invalid' };
+  assert.equal(modelConfig(invalid).piProvider, 'dashscope');
+  assert.throws(() => modelConfig(invalid, 'openai'), /OPENAI_BASE_URL/);
   assert.throws(() => modelConfig({}), /请配置/);
+});
+
+test('默认模型可用时只读取一次配置，跳过后续服务', () => {
+  let reads = 0;
+  const env = {
+    get OPENAI_API_KEY() {
+      reads++;
+      return 'test';
+    },
+    get BASE_URL() {
+      reads++;
+      return 'https://example.org';
+    },
+  };
+  assert.equal(modelConfig(env).piProvider, 'openai');
+  assert.equal(reads, 1);
 });
 
 test('模型单独配置，选项不返回地址或密钥，缺少 OpenAI 密钥不借用千问凭据', () => {

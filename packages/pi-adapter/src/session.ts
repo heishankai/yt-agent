@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { modelConfig, type ModelProvider } from '@yt-agent/config';
-import type { ToolProgress } from '@yt-agent/types';
+import type { PersonalMemory, ToolProgress } from '@yt-agent/types';
 import {
   createAgentSession,
   DefaultResourceLoader,
@@ -14,9 +14,10 @@ import {
   type SessionHeader,
   type AgentSession,
 } from '@earendil-works/pi-coding-agent';
-import { systemPrompt } from './prompts/index.js';
+import { sandboxInstructions, systemPrompt, turnContext } from './prompts/index.js';
 import type { InputFile } from './sandbox/inputs.js';
 import { TurnSandbox, type SandboxOptions } from './sandbox/fc.js';
+import type { TurnMemory } from './tools/memory.js';
 import { sessionTools } from './tools/index.js';
 import { webSearchExtension } from './web-search.js';
 
@@ -79,6 +80,7 @@ export async function createPiSession(
   config?: ModelConfig,
   sandbox?: TurnSandbox,
   onTool?: (tool: ToolProgress) => void,
+  memory?: TurnMemory,
 ) {
   const manager = snapshot
     ? SessionManager.inMemory(cwd, undefined, [snapshot.header, ...snapshot.entries.map(restoreEntry)])
@@ -97,8 +99,10 @@ export async function createPiSession(
     settingsManager,
     noSkills: true,
     skillsOverride: (empty) => skills?.resources ?? empty,
-    systemPromptOverride: () => systemPrompt(sandbox),
+    systemPromptOverride: () => systemPrompt,
     extensionFactories: [
+      turnContext(memory?.items, sandbox?.history),
+      ...(sandbox ? [sandboxInstructions(sandbox)] : []),
       ...(skills ? [skills.extension] : []),
       webSearchExtension(onTool, sandbox, !!config?.web_search),
     ],
@@ -111,7 +115,7 @@ export async function createPiSession(
     settingsManager,
     resourceLoader,
     sessionManager: manager,
-    ...sessionTools(sandbox),
+    ...sessionTools(sandbox, memory),
   };
 
   if (!config) return (await createAgentSession(options)).session;
@@ -132,6 +136,7 @@ export async function createPiSession(
 }
 
 export interface PiSessionOptions {
+  memories?: PersonalMemory[];
   previous?: PiSessionSnapshot | undefined;
   provider?: ModelProvider;
   signal?: AbortSignal | undefined;
@@ -142,19 +147,20 @@ export interface PiSessionOptions {
 
 /** 每轮独立的 Pi 工作目录，成功、失败和中止时都释放会话并清理文件。 */
 export async function withPiSession<T>(
-  { previous, provider, sandbox, signal, attachments, onTool }: PiSessionOptions,
-  run: (session: AgentSession, turn?: TurnSandbox) => Promise<T>,
+  { previous, provider, sandbox, signal, attachments, onTool, memories }: PiSessionOptions,
+  run: (session: AgentSession, turn?: TurnSandbox, memory?: TurnMemory) => Promise<T>,
 ): Promise<T> {
   const config = modelConfig(process.env, provider);
   const cwd = await mkdtemp(join(tmpdir(), 'yt-pi-prompt-'));
+  const memory = memories && { items: memories };
   const turn = sandbox && new TurnSandbox(sandbox, attachments, onTool);
   const close = () => void turn?.close();
   signal?.addEventListener('abort', close, { once: true });
   try {
     signal?.throwIfAborted();
-    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config, turn, onTool);
+    const session = await createPiSession(cwd, join(cwd, 'agent'), previous, config, turn, onTool, memory);
     try {
-      return await run(session, turn);
+      return await run(session, turn, memory);
     } finally {
       session.dispose();
       await session.modelRuntime.dispose();

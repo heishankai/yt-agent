@@ -1,5 +1,6 @@
 import { postgresConfig } from '@yt-agent/config';
 import type { DataSourceOptions } from 'typeorm';
+import { AgentMemory } from './entities/agent/agent-memory.entity';
 import { AgentMessage } from './entities/agent/agent-message.entity';
 import { AgentMessageAttachment } from './entities/agent/agent-message-attachment.entity';
 import { AgentSession } from './entities/agent/agent-session.entity';
@@ -12,7 +13,7 @@ export function postgresOptions() {
   return {
     type: 'postgres',
     ...postgresConfig(),
-    entities: [AgentSession, AgentMessage, AgentMessageAttachment],
+    entities: [AgentMemory, AgentSession, AgentMessage, AgentMessageAttachment],
     uuidExtension: 'pgcrypto',
     installExtensions: false,
     synchronize: false,

@@ -1,5 +1,6 @@
 exports.API_PREFIX = '/yt-agent/api';
 
+exports.MEMORY_LIMIT = { count: 20, chars: 120 };
 exports.PLAN_LIMIT = { steps: 12, chars: 120 };
 
 const KB = 1024;

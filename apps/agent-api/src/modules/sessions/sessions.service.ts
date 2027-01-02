@@ -10,8 +10,23 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { AgentSession, AgentMessage, stageAttachments, bindAttachments } from '@yt-agent/database';
-import type { MessageAttachment, ModelUsage, AttachmentUpload, TokenUsage, TurnUsage } from '@yt-agent/types';
+import { MEMORY_LIMIT } from '@yt-agent/constants';
+import {
+  lockMemories,
+  AgentMemory,
+  AgentSession,
+  AgentMessage,
+  stageAttachments,
+  bindAttachments,
+} from '@yt-agent/database';
+import type {
+  PersonalMemory,
+  MessageAttachment,
+  ModelUsage,
+  AttachmentUpload,
+  TokenUsage,
+  TurnUsage,
+} from '@yt-agent/types';
 import { IsNull, Repository } from 'typeorm';
 import { JobsService } from '../jobs/jobs.service';
 
@@ -48,6 +63,44 @@ export class SessionsService {
   async create({ tenant_id, principal_id }: SessionOwner): Promise<AgentSession> {
     const session = this.sessions.create({ tenant_id, principal_id });
     return this.sessions.save(session);
+  }
+
+  listMemories(owner: SessionOwner): Promise<PersonalMemory[]> {
+    return this.sessions.manager.find(AgentMemory, {
+      select: { id: true, content: true },
+      where: owner,
+      order: { created_at: 'ASC', id: 'ASC' },
+      take: MEMORY_LIMIT.count,
+    });
+  }
+
+  async deleteMemory(id: string, owner: SessionOwner) {
+    await this.sessions.manager.delete(AgentMemory, { ...owner, id });
+  }
+
+  /** 仅允许撤销原回复写入的当前版本，不能覆盖其他聊天后续的修改。 */
+  async undoMemory(session_id: string, message_id: string, owner: SessionOwner) {
+    await this.sessions.manager.transaction(async (tx) => {
+      await lockMemories(tx, owner);
+      const [current] = await tx.query<Pick<AgentMemory, 'id' | 'previous_content'>[]>(
+        `SELECT a.id, a.previous_content FROM agent.memories a
+         JOIN agent.messages m ON m.id=a.source_message_id
+         JOIN agent.sessions s ON s.id=m.session_id
+         WHERE m.session_id=$1 AND m.id=$2 AND s.tenant_id=$3 AND s.principal_id=$4
+           AND a.tenant_id=s.tenant_id AND a.principal_id=s.principal_id
+           AND m.execution->'memory_event'->>'id'=a.id::text
+         FOR UPDATE OF a`,
+        [session_id, message_id, owner.tenant_id, owner.principal_id],
+      );
+      if (!current) throw new ConflictException('记忆已变更或撤销，请查看最新记忆');
+      const memories = tx.getRepository(AgentMemory);
+      const content = current.previous_content;
+      if (!content || (await memories.existsBy({ ...owner, content }))) {
+        await memories.delete({ ...owner, id: current.id });
+      } else {
+        await memories.update({ ...owner, id: current.id }, { id: randomUUID(), content, previous_content: null });
+      }
+    });
   }
 
   /** 仅聚合当前身份的用量，不读取聊天内容或 Pi 快照。 */
@@ -183,12 +236,16 @@ export class SessionsService {
     // 历史列表只读取文件信息，图片按需加载。
     const load = () =>
       this.messages.query<(AgentMessage & { attachments: MessageAttachment[] })[]>(
-        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.execution, m.created_at,
+        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.created_at,
+          CASE WHEN m.execution ? 'memory_event' AND NOT EXISTS (
+            SELECT 1 FROM agent.memories a WHERE a.id=(m.execution->'memory_event'->>'id')::uuid
+              AND a.tenant_id=$2 AND a.principal_id=$3
+          ) THEN m.execution - 'memory_event' ELSE m.execution END AS execution,
           (SELECT name FROM agent.message_attachments WHERE id=m.reference_id AND session_id=m.session_id) AS reference_name,
           ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'mime_type', a.mime_type, 'size', a.size)
                 FROM agent.message_attachments a WHERE a.message_id = m.id ORDER BY a.position) AS attachments
        FROM agent.messages m WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,
-        [session.id],
+        [session.id, owner.tenant_id, owner.principal_id],
       );
     const messages = await load();
     const last = messages.at(-1);

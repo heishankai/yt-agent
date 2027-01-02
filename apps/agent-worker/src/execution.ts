@@ -27,9 +27,9 @@ export function trackExecution(publish?: (update: ReplyUpdate) => void) {
     publish?.(step);
   }
 
-  function finish(status: TurnExecution['status']): TurnExecution | null {
+  function finish(status: TurnExecution['status'], memory_event?: TurnExecution['memory_event']): TurnExecution | null {
     closed = true;
-    if (!calls.size && !plan) return null;
+    if (!calls.size && !plan && !memory_event) return null;
     const now = Date.now();
     const tools = Array.from(calls.values(), (step): ToolProgress => {
       if (step.status !== 'running') return step;
@@ -39,7 +39,13 @@ export function trackExecution(publish?: (update: ReplyUpdate) => void) {
         duration_ms: Math.max(0, now - (step.started_at ?? now)),
       };
     });
-    return { status, duration_ms: Math.max(0, now - start), tools, ...(plan && { plan }) };
+    return {
+      status,
+      duration_ms: Math.max(0, now - start),
+      tools,
+      ...(plan && { plan }),
+      ...(memory_event && { memory_event }),
+    };
   }
 
   return { update, updatePlan, finish };

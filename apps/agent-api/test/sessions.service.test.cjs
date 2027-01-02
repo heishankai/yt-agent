@@ -239,3 +239,68 @@ test('表格头按 UTF-8 检查，采样截断中文不会误判', () => {
     assert.equal(matchesType(Buffer.from('PK\x03\x04\x00'), type), false);
   }
 });
+
+test('自动记忆按身份隔离，旧消息不能撤销后续版本，修改可还原', async (t) => {
+  const { saveMemory } = require('@yt-agent/database');
+  const { MEMORY_LIMIT } = require('@yt-agent/constants');
+  await AppDataSource.initialize();
+  const runner = AppDataSource.createQueryRunner();
+  t.after(async () => {
+    await runner.rollbackTransaction();
+    await runner.release();
+    await AppDataSource.destroy();
+  });
+  await runner.startTransaction();
+  const tx = runner.manager;
+  const messages = tx.getRepository(AgentMessage);
+  const service = new SessionsService(tx.getRepository(AgentSession), messages);
+  const owner = { tenant_id: crypto.randomUUID(), principal_id: crypto.randomUUID() };
+  const { id: session_id } = await service.create(owner);
+  const save = async (change) => {
+    const id = crypto.randomUUID();
+    const memory_event = await saveMemory(tx, owner, id, change, MEMORY_LIMIT.count);
+    if (!memory_event) return;
+    await messages.save({
+      id,
+      session_id,
+      role: 'assistant',
+      content: '收到',
+      execution: { memory_event, status: 'completed', tools: [], duration_ms: 1 },
+    });
+    return id;
+  };
+  const list = () => service.listMemories(owner);
+  const add = { action: 'add', content: '报表按周汇总' };
+  const first = await save(add);
+  const [original] = await list();
+  assert.equal(await save(add), undefined);
+  for (const scope of [
+    { ...owner, tenant_id: 'other' },
+    { ...owner, principal_id: 'other' },
+  ]) {
+    assert.deepEqual(await service.listMemories(scope), []);
+    await service.deleteMemory(original.id, scope);
+    await assert.rejects(service.undoMemory(session_id, first, scope), { status: 409 });
+  }
+  const edit = { action: 'edit', id: original.id, content: '报表按月汇总' };
+  const second = await save(edit);
+  assert.equal((await list())[0].content, edit.content);
+  assert.equal(await save({ ...edit, content: '按季度汇总' }), undefined);
+  await assert.rejects(service.undoMemory(session_id, first, owner), { status: 409 });
+  const history = await service.listMessages(session_id, owner);
+  assert.equal(history.find((m) => m.id === first).execution.memory_event, undefined);
+  assert.equal(history.find((m) => m.id === second).execution.memory_event.action, 'saved');
+  await service.undoMemory(session_id, second, owner);
+  const [restored] = await list();
+  assert.equal(restored.content, original.content);
+  assert.notEqual(restored.id, original.id);
+  await assert.rejects(service.undoMemory(session_id, second, owner), { status: 409 });
+  await service.deleteMemory(restored.id, owner);
+  assert.deepEqual(await list(), []);
+  await runner.query(
+    'INSERT INTO agent.memories(tenant_id,principal_id,content,source_message_id) SELECT $1,$2,i::text,$3 FROM generate_series(1,$4::int) i',
+    [owner.tenant_id, owner.principal_id, first, MEMORY_LIMIT.count],
+  );
+  assert.equal(await save(add), undefined);
+  assert.equal((await list()).length, MEMORY_LIMIT.count);
+});

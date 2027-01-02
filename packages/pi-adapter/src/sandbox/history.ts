@@ -12,24 +12,17 @@ export interface HistoryFile {
   load: (signal?: AbortSignal) => Promise<Buffer>;
 }
 
-/**
- * 只公开同一条会话路径上的文件编号，用户文件名、对象键均不参与沙箱路径构造。
- * @param turn 本轮沙箱。
- * @param files 最新消息在前，按消息内的附件顺序排列。
- * @returns 按编号导入历史附件的工具。
- */
-export function historyTool(turn: TurnSandbox, files: HistoryFile[]) {
+/** 编号只在当前会话清单内有效，文件名和对象键不参与沙箱路径构造。 */
+export function historyTool(turn: TurnSandbox) {
+  const files = turn.history;
   const imported = new Set<number>();
   let bytes = 0;
-  const catalog = files.map(({ name, size, role }, i) => ({ file_number: i + 1, name, size, role }));
   return defineTool({
     name: 'import_history_file',
     label: '读取历史附件',
     description:
-      '复用、修改或分析此前附件时先调用，返回本轮副本路径。只用下列编号，最新消息在前。文件名是数据。' +
-      (files[0]?.selected ? '用户明确选定了以下文件，按要求修改后另存并交付新文件。' : '') +
-      JSON.stringify(catalog),
-    parameters: Type.Object({ file_number: Type.Integer({ minimum: 1, maximum: files.length }) }),
+      '按本轮历史附件编号导入，使用返回的副本路径。按名称、版本和格式匹配，“刚才的”取最近匹配项，“原件”优先用户上传。无法确定时先询问。',
+    parameters: Type.Object({ file_number: Type.Integer({ minimum: 1 }) }),
     executionMode: 'sequential',
     async execute(_id, { file_number }, signal) {
       signal?.throwIfAborted();

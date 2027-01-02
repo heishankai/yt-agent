@@ -58,8 +58,8 @@ test('普通聊天不创建实例，工具仅开放时间和四个远程操作',
       'update_plan',
       'write',
     ]);
-    assert.doesNotMatch(session.systemPrompt, /freight-summary|SKILL\.md|<available_skills>/);
-    assert.doesNotMatch(session.getToolDefinition('read').description, /技能/);
+    assert.match(session.systemPrompt, /<available_skills>/);
+    assert.doesNotMatch(session.systemPrompt, /freight-summary|openpyxl|autofit|python-pptx|PyMuPDF/);
     await call('get_current_time', {});
   });
   assert.equal(create.mock.callCount(), 0);
@@ -210,10 +210,10 @@ test('真实 Pi 工具循环只执行远程命令，并通过现有进度回调�
   assert.equal(box.kill.mock.callCount(), 1);
 });
 
-test('未配密钥只提供时间工具，不启用 Pi 默认的本机工具', async () => {
+test('未配密钥只提供时间和计划工具，不启用办公技能或本机工具', async () => {
   await withPiSession({ provider: 'qwen' }, async (session) => {
     assert.deepEqual(session.getActiveToolNames(), ['get_current_time', 'update_plan']);
-    assert.doesNotMatch(session.systemPrompt, /freight-summary/);
+    assert.doesNotMatch(session.systemPrompt, /<available_skills>|SKILL\.md|publish_file/);
   });
 });
 
@@ -530,14 +530,15 @@ test('退避期间取消不会继续访问文件', async (t) => {
   assert.equal(operation.mock.callCount(), 1);
 });
 
-test('技能目录为空或不存在时，聊天和沙箱工具仍可使用', async (t) => {
+test('扩展目录为空或不存在时，内置技能和沙箱工具仍可使用', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'yt-skills-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   for (const dir of [root, join(root, 'missing')]) {
     await t.test(dir === root ? '空目录' : '目录不存在', async (t) => {
       const { run, files } = fixture(t, dir);
       await run(async (call, session) => {
-        assert.doesNotMatch(session.systemPrompt, /freight-summary|SKILL\.md|<available_skills>/);
+        assert.ok(session.systemPrompt.includes('/skills/excel/SKILL.md'));
+        assert.doesNotMatch(session.systemPrompt, /freight-summary/);
         assert.equal((await call('bash', { command: 'pwd' })).content[0].text, 'pwd');
         assert.equal(files.size, 0);
       });
@@ -590,7 +591,7 @@ test('技能仅在本轮首次执行时同步脚本与模板，并行命令共�
 test('多技能只同步已激活技能的脚本和模板，忽略链接和参考资料内的同名目录', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'yt-skills-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  for (const name of ['reports', 'reports-pro']) {
+  for (const name of ['reports', 'reports-pro', 'word']) {
     const dir = join(root, name);
     await mkdir(join(dir, 'scripts'), { recursive: true });
     await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n示例`);
@@ -604,6 +605,9 @@ test('多技能只同步已激活技能的脚本和模板，忽略链接和参�
   const { run, files } = fixture(t, root);
   const base = '/home/user/skills/reports';
   await run(async (call) => {
+    const word = await call('read', { path: 'skills/word/SKILL.md' });
+    assert.match(word.content[0].text, /python-docx/);
+    await assert.rejects(call('read', { path: 'skills/word/scripts/run.py' }), /技能文件不可用/);
     await call('read', { path: base + '/SKILL.md' });
     await assert.rejects(call('read', { path: base + '/scripts/linked.py' }), /技能文件不可用/);
     await call('bash', { command: 'pwd' });
@@ -669,6 +673,9 @@ test('测试技能仅在指定目录的会话生效，不会泄漏到默认会�
   const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test-key' });
   const requests = await scriptedModel(t);
   await runPromptWithSession('你好', { provider: 'qwen', sandbox: { config } });
-  assert.doesNotMatch(JSON.stringify(requests[0].messages), /freight-summary|SKILL\.md|<available_skills>/);
+  const messages = JSON.stringify(requests[0].messages);
+  assert.match(messages, /<available_skills>/);
+  assert.doesNotMatch(messages, /freight-summary|publish_file|prepare_office|yt-pi-prompt-/);
+  assert.match(messages, /当前无法交付下载文件/);
   assert.equal(create.mock.callCount(), 0);
 });

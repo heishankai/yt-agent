@@ -20,6 +20,9 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
+    "@yt-agent/agent-worker#test": {
+      "dependsOn": ["^build", "@yt-agent/pi-adapter#test"]
+    },
     "test": {
       "dependsOn": ["^build"]
     },

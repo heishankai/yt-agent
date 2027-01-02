@@ -123,6 +123,33 @@ function bashOperations(turn: TurnSandbox): BashOperations {
   };
 }
 
+/** 单文件沿用 Pi read。批量只允许读取技能清单中的说明，避免并发打开任意沙箱文件。 */
+function readTool(turn: TurnSandbox, signal?: AbortSignal) {
+  const read = createReadToolDefinition(cwd, { operations: fileOperations(turn, signal) });
+  const { offset, limit } = read.parameters.properties;
+  return defineTool({
+    name: read.name,
+    label: read.label,
+    constrainedSampling: { type: 'json_schema', strict: 'prefer' },
+    description:
+      '读取沙箱文本（最多 1 MiB）。多个技能用一次 read，path 传 SKILL.md 绝对路径数组。激活后脚本和模板在下次 bash 前同步。',
+    parameters: Type.Object({
+      path: Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1, maxItems: 4 })]),
+      offset,
+      limit,
+    }),
+    async execute(id, { path, ...options }, ...rest) {
+      if (typeof path === 'string') return read.execute(id, { path, ...options }, ...rest);
+      const paths = [...new Set(path)];
+      if (paths.some((p) => !turn.skills?.resources.skills.some((skill) => skill.filePath === p))) {
+        throw new ToolError('批量读取仅支持技能说明');
+      }
+      const results = await Promise.all(paths.map((path) => read.execute(id, { path, ...options }, ...rest)));
+      return { content: results.flatMap((result) => result.content), details: undefined };
+    },
+  });
+}
+
 function officeTool(turn: TurnSandbox) {
   return defineTool({
     name: 'prepare_office',
@@ -161,20 +188,17 @@ export function sandboxTools(turn: TurnSandbox): ToolDefinition[] {
   }
 
   return [
-    ...(turn.officeOnDemand ? [officeTool(turn)] : []),
-    ...(turn.history.length ? [historyTool(turn, turn.history)] : []),
-    ...(turn.publish ? [publishTool(turn, turn.publish)] : []),
     remote(
       '执行代码',
       () => createBashToolDefinition(cwd, { operations: bashOperations(turn), exposeSessionEnvironment: false }),
-      `在云沙箱执行 bash，可调用 python3。默认超时 60 秒，最长 120 秒。超时或输出超过 ${DEFAULT_MAX_LINES} 行或 ${DEFAULT_MAX_BYTES / 1024} KiB 会关闭本轮沙箱。`,
+      `在云沙箱 ${cwd} 执行 bash，可调用 python3。默认超时 60 秒，最长 120 秒。超时或输出超过 ${DEFAULT_MAX_LINES} 行或 ${DEFAULT_MAX_BYTES / 1024} KiB 会关闭本轮沙箱。`,
     ),
-    remote(
-      '读取文件',
-      (signal) => createReadToolDefinition(cwd, { operations: fileOperations(turn, signal) }),
-      `读取${turn.skills ? '技能说明或' : ''}沙箱内不超过 1 MiB 的文本文件，可用 offset 和 limit 分段。`,
-    ),
+    remote('读取文件', (signal) => readTool(turn, signal)),
     remote('写入文件', (signal) => createWriteToolDefinition(cwd, { operations: fileOperations(turn, signal) })),
     remote('编辑文件', (signal) => createEditToolDefinition(cwd, { operations: fileOperations(turn, signal) })),
+    // 条件工具放在末尾，保持公共工具的请求前缀稳定。
+    ...(turn.publish ? [publishTool(turn, turn.publish)] : []),
+    ...(turn.officeOnDemand ? [officeTool(turn)] : []),
+    ...(turn.history.length ? [historyTool(turn)] : []),
   ];
 }

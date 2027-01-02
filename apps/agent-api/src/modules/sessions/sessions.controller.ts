@@ -62,6 +62,25 @@ export class SessionsController {
     return chatModels();
   }
 
+  @Get('memories')
+  memories() {
+    return this.sessionsService.listMemories(this.getOwner());
+  }
+
+  @Delete('memories/:id')
+  deleteMemory(@Param('id', ParseUUIDPipe) id: string) {
+    return this.sessionsService.deleteMemory(id, this.getOwner());
+  }
+
+  @Post(':session_id/messages/:message_id/memory/undo')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  undoMemory(
+    @Param('session_id', ParseUUIDPipe) session_id: string,
+    @Param('message_id', ParseUUIDPipe) message_id: string,
+  ) {
+    return this.sessionsService.undoMemory(session_id, message_id, this.getOwner());
+  }
+
   @Get('usage')
   modelUsage() {
     return this.sessionsService.modelUsage(this.getOwner());

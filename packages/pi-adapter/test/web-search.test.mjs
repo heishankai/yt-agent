@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Sandbox } from 'e2b';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -267,6 +268,45 @@ test('不同问法使用同一组 Pi 工具，模型可以直接回答，无额�
   assert.equal(create.mock.callCount(), 0);
 });
 
+test('历史清单只随本轮用户输入发送，切换版本不改变工具定义、不污染快照', async (t) => {
+  const requests = await mockResponses(t, [
+    toolReply('get_current_time', {}, 1),
+    reply('已查看'),
+    reply('已选定'),
+    reply('你好'),
+  ]);
+  const config = sandboxConfig({ FC_SANDBOX_API_KEY: 'test' });
+  const file = { name: '旧版.csv', role: 'user', size: 12, load: assert.fail };
+  const latest = { ...file, name: '新版.csv', role: 'assistant' };
+  const ask = (history, previous) =>
+    runPromptWithSession('查看文件名', {
+      provider: 'openai',
+      sandbox: { config, history },
+      memories: [{ content: '偏好列表' }],
+      previous,
+    });
+  const first = await ask([latest, file]);
+  const next = await ask([{ ...file, selected: true }], first.snapshot);
+  await ask([], next.snapshot);
+
+  const tools = (request) => [...request.tools, ...request.input.flatMap((item) => item.tools ?? [])];
+  const initial = tools(requests[0]);
+  assert.equal(initial.at(-1).name, 'import_history_file');
+  assert.doesNotMatch(JSON.stringify(initial), /新版|旧版|偏好列表/);
+  for (const request of requests.slice(0, 2)) {
+    assert.deepEqual(tools(request), initial);
+    const text = JSON.stringify(request.input.findLast((item) => item.role === 'user'));
+    assert.equal(text.match(/新版.csv/g)?.length, 1);
+    assert.match(text, /新版.csv.*旧版.csv/);
+    assert.match(text, /偏好列表/);
+  }
+  assert.deepEqual(tools(requests[2]), initial);
+  assert.match(JSON.stringify(requests[2].input), /用户明确选定.*旧版.csv/);
+  assert.doesNotMatch(JSON.stringify(requests[2].input), /新版.csv/);
+  assert.doesNotMatch(JSON.stringify(next.snapshot), /新版.csv|旧版.csv|偏好列表/);
+  assert.doesNotMatch(JSON.stringify(requests[3].input), /新版.csv|旧版.csv/);
+});
+
 test('离线要求仅限制本轮网页检索，保留沙箱工具，附件名和正文不改变联网权限', async (t) => {
   const prompts = ['不要联网，查询最新价格', '仅根据附件做分析', 'Do not browse, summarize this'];
   const requests = await mockResponses(
@@ -330,6 +370,52 @@ function toolReply(name, args, i) {
   events.at(-1).response.output.push(item);
   return events;
 }
+
+test('办公技能由模型选择，首次请求只发索引，read 只返回所选正文且不启动 FC', async (t) => {
+  const create = t.mock.method(Sandbox, 'create', assert.fail);
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }), publish: assert.fail };
+  const path = '/home/user/skills/word/SKILL.md';
+  const requests = await mockResponses(t, [reply('你好'), toolReply('read', { path }, 1), reply('已读取')]);
+  for (const prompt of ['你好', '请帮我制作合同文档']) {
+    await runPromptWithSession(prompt, { provider: 'openai', sandbox });
+  }
+  assert.equal(requests.length, 3);
+  for (const { input } of requests.slice(0, 2)) {
+    const text = JSON.stringify(input);
+    for (const name of ['excel', 'word', 'ppt', 'pdf']) {
+      assert.ok(text.includes(`/home/user/skills/${name}/SKILL.md`));
+    }
+    assert.match(text, /<sandbox>/);
+    assert.match(text, /<publish>.*publish_file/);
+    assert.doesNotMatch(text, /yt-pi-prompt-|openpyxl|autofit|python-pptx|PyMuPDF/);
+  }
+  const result = requests[2].input.find((item) => item.type === 'function_call_output');
+  const word = await readFile(new URL('../src/skills/word/SKILL.md', import.meta.url), 'utf8');
+  assert.equal(result.output.trim(), word.trim());
+  assert.equal(create.mock.callCount(), 0);
+});
+
+test('一次 read 可批量加载多个技能，去重、保序且不启动 FC', async (t) => {
+  const create = t.mock.method(Sandbox, 'create', assert.fail);
+  const sandbox = { config: sandboxConfig({ FC_SANDBOX_API_KEY: 'test' }) };
+  const word = '/home/user/skills/word/SKILL.md';
+  const pdf = '/home/user/skills/pdf/SKILL.md';
+  const requests = await mockResponses(t, [
+    toolReply('read', { path: [word, pdf, word] }, 1),
+    reply('已读取'),
+    toolReply('read', { path: [word, '/home/user/report.txt'] }, 2),
+    reply('拒绝批量打开普通文件'),
+  ]);
+  await runPromptWithSession('生成 Word 和 PDF', { provider: 'openai', sandbox });
+  assert.equal(requests.length, 2);
+  const output = (request) => request.input.find((item) => item.type === 'function_call_output').output;
+  assert.match(output(requests[1]), /python-docx[\s\S]*PyMuPDF/);
+  assert.equal(output(requests[1]).match(/python-docx/g)?.length, 1);
+  assert.doesNotMatch(output(requests[1]), /openpyxl|python-pptx/);
+  await runPromptWithSession('读取多份文件', { provider: 'openai', sandbox });
+  assert.match(output(requests[3]), /批量读取仅支持技能说明/);
+  assert.equal(create.mock.callCount(), 0);
+});
 
 test('Pi 只转发成功的计划，错误参数可更正，计划不计入工具进度', async (t) => {
   const step = { step: '整理数据', status: 'in_progress' };

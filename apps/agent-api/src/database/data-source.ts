@@ -13,6 +13,8 @@ import {
   OssAttachments1798210000000,
   MessageExecution1798450000000,
   MessageReference1798550000000,
+  PersonalMemories1798600000000,
+  MemoryUndo1798700000000,
 } from '@yt-agent/database';
 import { databaseOptions } from './options';
 
@@ -34,5 +36,7 @@ export const AppDataSource = new DataSource({
     OssAttachments1798210000000,
     MessageExecution1798450000000,
     MessageReference1798550000000,
+    PersonalMemories1798600000000,
+    MemoryUndo1798700000000,
   ],
 });

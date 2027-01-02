@@ -4,6 +4,7 @@ import { DownloadOutlined } from '@ant-design/icons';
 import { FileCard } from '@ant-design/x';
 import type { PreviewFile } from '../preview';
 import type { ChatMessage } from '@/services/chat';
+import { MemoryNotice } from './ChatMemory';
 import ChatNavigation from './ChatNavigation';
 import ChatThinking from './ChatThinking';
 
@@ -126,7 +127,19 @@ const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
             ...item,
             header:
               tools?.length || execution?.plan?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
-            footer: attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null,
+            footer:
+              execution?.memory_event || attachments?.length ? (
+                <Flex vertical gap="small">
+                  {attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null}
+                  {execution?.memory_event && (
+                    <MemoryNotice
+                      key={item.key}
+                      event={execution.memory_event}
+                      onAction={() => chat.handleMemory(item.key)}
+                    />
+                  )}
+                </Flex>
+              ) : null,
           };
         })}
         role={{
