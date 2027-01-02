@@ -1,5 +1,5 @@
 import { expect, test, type Page } from './fixtures';
-import type { PlanStep, ToolProgress } from '@yt-agent/types';
+import type { ExecutionStatus, PlanStep, ToolProgress } from '@yt-agent/types';
 
 const base = '**/yt-agent/api/sessions';
 const ok = (data: unknown) => ({ json: { success: true, data } });
@@ -40,10 +40,10 @@ async function startReply(page: Page) {
   await input.fill('什么时候到？');
   await input.press('Enter');
   const preview = page.getByLabel('聊天记录').locator('.x-markdown');
-  const emit = (delta?: string, tools?: ToolProgress[], plan?: PlanStep[]) =>
+  const emit = (delta?: string, tools?: ToolProgress[], plan?: PlanStep[], compaction?: ExecutionStatus) =>
     page.evaluate((detail) => window.dispatchEvent(new CustomEvent('reply', { detail })), {
       type: delta === undefined ? 'reset' : 'delta',
-      data: { delta, tools, plan },
+      data: { delta, tools, plan, compaction },
     });
   await expect(page.locator('html')).toHaveAttribute('data-stream', 'open');
   const thinking = page.getByLabel('聊天记录').getByRole('status');
@@ -408,4 +408,69 @@ test('窄屏长计划跟随当前步骤，结束后在原回复中折叠展示',
   await page.clock.runFor(500);
   await expect(page.getByRole('list', { name: '计划步骤' }).getByRole('listitem')).toHaveCount(12);
   await expect(page.getByText('已读取文件')).toBeVisible();
+});
+
+test('自动压缩独立显示，重试清除旧状态，刷新后恢复同一条历史标记', async ({ page }) => {
+  const { emit, preview } = await startReply(page);
+  const history = page.getByLabel('聊天记录');
+  const running = history.getByText('正在压缩上下文…');
+  const done = history.getByText('上下文已压缩', { exact: true });
+  const compact = (status: ExecutionStatus) => emit('', undefined, undefined, status);
+  await emit();
+  await compact('running');
+  await expect(running).toBeVisible();
+  await expect(history.getByText('正在思考…')).toHaveCount(0);
+  await compact('failed');
+  await expect(history.getByText('上下文压缩失败')).toBeVisible();
+  await emit();
+  await expect(history.getByText('上下文压缩失败')).toHaveCount(0);
+  await compact('running');
+  await compact('cancelled');
+  await expect(history.getByText('上下文压缩已停止')).toBeVisible();
+  await expect(done).toHaveCount(0);
+  await emit();
+  await emit('已核对清单');
+  await compact('running');
+  await expect(preview).toHaveText('已核对清单');
+  await expect(running).toBeVisible();
+  await compact('completed');
+  await expect(running).toHaveCount(0);
+  await expect(done).toBeVisible();
+  await expect(history.getByText(/工具调用/)).toHaveCount(0);
+
+  const execution = { status: 'completed', duration_ms: 1200, tools: [], compaction: 'completed' };
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(ok([{ id: 'a', role: 'assistant', content: '已核对清单', execution }])),
+  );
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('reply', { detail: { type: 'state', data: { state: 'completed' } } })),
+  );
+  await expect(page.getByRole('button', { name: '停止回复' })).toHaveCount(0);
+  await expect(done).toHaveCount(1);
+  await page.reload();
+  await page.getByText('打字测试', { exact: true }).click();
+  await expect(done).toBeVisible();
+  await expect(history.getByText(/工具调用|0 步/)).toHaveCount(0);
+});
+
+test('压缩与计划和工具进度独立恢复，窄屏不溢出', async ({ page }) => {
+  const { emit } = await startReply(page);
+  await page.route(base + '/typing/messages', (route) =>
+    route.fulfill(
+      ok([{ id: 'q', role: 'user', content: '分析订单', run: { job_id: '42', provider: 'qwen', stopping: false } }]),
+    ),
+  );
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-stream', 'open');
+  await page.setViewportSize({ width: 390, height: 740 });
+  const tool = { tool_call_id: 'a', label: '读取文件', status: 'completed' } as const;
+  const plan: PlanStep[] = [{ step: '核对数据', status: 'in_progress' }];
+  await emit('', [tool], plan, 'running');
+  await expect(page.getByText('正在压缩上下文…')).toBeInViewport();
+  await emit('', undefined, undefined, 'completed');
+  await emit('已核对。');
+  await expect(page.getByText('上下文已压缩')).toBeInViewport();
+  await expect(page.getByText('工具调用（1）')).toBeVisible();
+  await expect(page.getByText('核对数据')).toBeVisible();
+  expect(await page.getByLabel('聊天记录').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
 });

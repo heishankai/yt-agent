@@ -126,6 +126,7 @@ export class SessionRunService {
           },
           onTool: trace.update,
           onPlan: trace.updatePlan,
+          onCompaction: trace.updateCompaction,
           memories: prepared.memories,
         });
         if (attachments.length) {
@@ -164,6 +165,8 @@ export class SessionRunService {
     } catch (error) {
       // 没有助手正文时，只在仍持有租约的提问上记录中断，不创建虚假的 Pi 节点。
       const execution = trace.finish(cancellation?.aborted ? 'cancelled' : 'failed');
+      // 本轮快照未提交，不能在历史里标记压缩成功。
+      if (execution?.compaction === 'completed') execution.compaction = execution.status;
       const { user_message_id } = ids;
       if (execution && user_message_id) {
         await this.dataSource

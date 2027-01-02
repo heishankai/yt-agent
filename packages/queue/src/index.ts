@@ -1,6 +1,6 @@
-import type { ModelProvider, PlanStep, ToolProgress } from '@yt-agent/types';
+import type { ExecutionStatus, ModelProvider, PlanStep, ReplyProgress, ToolProgress } from '@yt-agent/types';
 
-export type { PlanStep, ToolProgress, TurnExecution } from '@yt-agent/types';
+export type { ExecutionStatus, PlanStep, ToolProgress, TurnExecution } from '@yt-agent/types';
 
 export { AGENT_RUN_QUEUE, ATTACHMENT_CLEANUP_QUEUE } from './queue-names.js';
 
@@ -36,19 +36,15 @@ export function jobSessionId(data?: Partial<PromptJobData> & { branch_id?: strin
   return data?.session_id ? (data.branch_id ?? data.session_id) : undefined;
 }
 
-export type ReplyUpdate = string | ToolProgress | { plan: PlanStep[] };
+export type ReplyUpdate = string | ToolProgress | { plan: PlanStep[] } | { compaction: ExecutionStatus };
 
-export interface ReplyDelta {
+export interface ReplyDelta extends ReplyProgress {
   // BullMQ 每次重新执行都会递增，防止把两次生成的内容拼接在一起。
   attempt: number;
   // 当前执行从 0 开始的片段序号。
   seq: number;
   // 本次新生成的正文。
   delta: string;
-  // 与正文共用序号，刷新时按原顺序恢复工具进度。
-  tools?: ToolProgress[];
-  // 计划按整份替换，缺省表示本批没有变化。
-  plan?: PlanStep[];
 }
 
 /**

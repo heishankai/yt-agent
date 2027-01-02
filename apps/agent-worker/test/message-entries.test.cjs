@@ -142,6 +142,8 @@ test('长聊天触发 Pi 自动压缩，下一轮恢复摘要和近期消息，�
   ];
   const { sessions, messages, processor, modelRequests, runner } = await setup(t, (index) => replies[index]);
   const session = await sessions.save({ tenant_id: 'test', principal_id: 'test' });
+  const events = [];
+  processor.replies = { open: () => ({ write: (update) => events.push(update), close() {} }) };
   const early = '原始约定编号 FOX-173：周五到货';
   const recent = '近期清单 ' + 'item '.repeat(20000);
   const followup = '约定哪天到货？';
@@ -153,6 +155,7 @@ test('长聊天触发 Pi 自动压缩，下一轮恢复摘要和近期消息，�
     const user = await messages.save({ session_id: session.id, role: 'user', content: prompt });
     const reply = await processor.process({
       name: 'prompt',
+      attemptsStarted: 1,
       data: {
         session_id: session.id,
         user_message_id: user.id,
@@ -162,6 +165,17 @@ test('长聊天触发 Pi 自动压缩，下一轮恢复摘要和近期消息，�
     });
     assert.equal(reply, expected);
   }
+  assert.deepEqual(
+    events.filter((event) => typeof event !== 'string'),
+    [{ compaction: 'running' }, { compaction: 'completed' }],
+  );
+  assert.ok(!JSON.stringify(events).includes(summary));
+  const history = await messages.findBy({ session_id: session.id, role: 'assistant' });
+  const marked = history.filter((row) => row.execution);
+  assert.equal(marked.length, 1);
+  assert.equal(marked[0].execution.compaction, 'completed');
+  assert.deepEqual(marked[0].execution.tools, []);
+  assert.ok(!JSON.stringify(history).includes(summary));
   const compacted = await runner.query(
     `
     SELECT payload->>'summary' AS summary FROM agent.session_entries

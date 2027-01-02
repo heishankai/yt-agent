@@ -168,3 +168,29 @@ test('恢复只发送当前尝试的最新计划，计划无需伴随正文', as
   assert.match(body, /生成报表/);
   assert.doesNotMatch(body, /旧计划|过期/);
 });
+
+test('压缩只透传合法状态，重连合并最新进度，重试清除旧标记', async () => {
+  const packet = { attempt: 1, seq: 0, delta: '' };
+  const parse = (compaction) => parseDelta(JSON.stringify({ ...packet, compaction, summary: '私有摘要' }));
+  assert.deepEqual(parse({ summary: '私有摘要' }), packet);
+  assert.deepEqual(parse('unknown'), packet);
+  for (const compaction of ['running', 'completed', 'cancelled', 'failed']) {
+    assert.deepEqual(parse(compaction), { ...packet, compaction });
+  }
+  const replay = async (...packets) => {
+    const stream = replyEvents(
+      { listen: () => ({ ready: Promise.resolve(), close() {} }) },
+      'reply-id',
+      async () => 'completed',
+      async () => packets.map((p) => JSON.stringify(p)),
+    );
+    return (await Array.fromAsync(stream)).join('');
+  };
+  const start = parse('running');
+  const end = { ...parse('completed'), seq: 1 };
+  assert.match(await replay(start), /"compaction":"running"/);
+  const body = await replay(start, end, start);
+  assert.match(body, /"compaction":"completed"/);
+  assert.doesNotMatch(body, /running|私有摘要/);
+  assert.doesNotMatch(await replay(start, end, { ...packet, attempt: 2, delta: '重试' }), /compaction/);
+});

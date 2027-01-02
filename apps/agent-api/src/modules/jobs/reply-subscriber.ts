@@ -55,6 +55,9 @@ export function parseDelta(raw: string): ReplyDelta | undefined {
     const { attempt, seq, delta, tools } = packet;
     const result: ReplyDelta = { attempt, seq, delta };
     if (Array.isArray(tools)) result.tools = tools.map(parseTool).filter((tool) => tool !== undefined);
+    if (packet.compaction && ['running', 'completed', 'failed', 'cancelled'].includes(packet.compaction)) {
+      result.compaction = packet.compaction;
+    }
     if (packet.plan) {
       const plan = parsePlan(packet.plan);
       if (plan) result.plan = plan;

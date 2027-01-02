@@ -7,11 +7,13 @@ export interface ApiResponse<T> {
 
 export type ModelProvider = 'qwen' | 'openai';
 
+export type ExecutionStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
 /** 面向用户的工具进度，不包含调用参数和返回值。 */
 export interface ToolProgress {
   tool_call_id: string;
   label: string;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  status: ExecutionStatus;
   started_at?: number;
   duration_ms?: number;
 }
@@ -19,6 +21,13 @@ export interface ToolProgress {
 export interface PlanStep {
   step: string;
   status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** 工具按调用 ID 合并，计划和自动压缩取本轮最新状态。 */
+export interface ReplyProgress {
+  tools?: ToolProgress[];
+  plan?: PlanStep[];
+  compaction?: ExecutionStatus;
 }
 
 export interface PersonalMemory {
@@ -33,9 +42,10 @@ export type MemoryChange =
   | { action: 'delete'; id: string };
 
 export interface TurnExecution {
+  compaction?: Exclude<ExecutionStatus, 'running'>;
   memory_event?: { id: string; action: 'saved' | 'forget' };
   plan?: PlanStep[];
-  status: Exclude<ToolProgress['status'], 'running'>;
+  status: Exclude<ExecutionStatus, 'running'>;
   duration_ms: number;
   tools: ToolProgress[];
 }

@@ -6,7 +6,7 @@ import type { PreviewFile } from '../preview';
 import type { ChatMessage } from '@/services/chat';
 import { MemoryNotice } from './ChatMemory';
 import ChatNavigation from './ChatNavigation';
-import ChatThinking from './ChatThinking';
+import ChatThinking, { CompactionNotice } from './ChatThinking';
 
 // type
 import type { MessageListRef, useChat } from '@/hooks';
@@ -122,14 +122,15 @@ const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
               ),
             };
           }
-          const tools = item.key === streaming_key ? chat.tools : execution?.tools;
+          const progress = item.key === streaming_key ? chat : execution;
+          const { tools, compaction } = progress ?? {};
           return {
             ...item,
             header:
               tools?.length || execution?.plan?.length ? <ChatThinking tools={tools} execution={execution} /> : null,
             footer:
-              execution?.memory_event || attachments?.length ? (
-                <Flex vertical gap="small">
+              compaction || execution?.memory_event || attachments?.length ? (
+                <Flex vertical gap="small" style={compaction ? { width: '100%' } : undefined}>
                   {attachments?.length ? <MessageFiles files={attachments} onPreview={onPreview} /> : null}
                   {execution?.memory_event && (
                     <MemoryNotice
@@ -138,6 +139,7 @@ const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
                       onAction={() => chat.handleMemory(item.key)}
                     />
                   )}
+                  {compaction && <CompactionNotice status={compaction} />}
                 </Flex>
               ) : null,
           };
@@ -156,7 +158,7 @@ const ChatMessages = ({ chat, onPreview }: ChatMessagesProps) => {
               placement: 'start',
               variant: 'borderless',
               styles: { root: { paddingInlineEnd: 0 }, body: { width: '100%' } },
-              loading: streaming && !tools?.length && !content.trim(),
+              loading: streaming && !chat.compaction && !tools?.length && !content.trim(),
               loadingRender: () => <ChatThinking />,
               contentRender: (text: string) => <AssistantReply content={text} streaming={streaming} />,
             };

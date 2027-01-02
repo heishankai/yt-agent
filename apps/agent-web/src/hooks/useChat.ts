@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { UploadFile } from 'antd';
 import { useMount, useReactive, useRequest, useSessionStorageState, useUnmount } from 'ahooks';
-import type { ModelProvider, PlanStep, ToolProgress } from '@yt-agent/types';
+import type { ModelProvider, ReplyProgress } from '@yt-agent/types';
 import { isNotFound, showError } from '@/utils/request';
 import {
   undoMemory,
@@ -19,8 +19,7 @@ interface ChatRun {
   key: string; // 本轮预览气泡的标识
   controller: AbortController;
   job_id?: string;
-  tools?: ToolProgress[];
-  plan?: PlanStep[];
+  progress?: ReplyProgress;
   stopping: boolean;
   uploading?: boolean;
 }
@@ -60,9 +59,8 @@ async function followReply(id: string, chat: Chat) {
   const { signal } = run.controller;
   try {
     let previous = '';
-    const failure = await watchReply(id, run.job_id, signal, (content, tools, plan) => {
-      if (plan) run.plan = plan;
-      if (tools) run.tools = tools;
+    const failure = await watchReply(id, run.job_id, signal, (content, progress) => {
+      if (progress) run.progress = progress;
       if (content === previous) return;
       previous = content;
       chat.messages = content ? [...messages, { key: run.key, role: 'assistant', content }] : messages;
@@ -275,8 +273,7 @@ export default function useChat() {
     messages: chat?.messages ?? [],
     usage: chat?.usage,
     streaming_key: chat?.run?.key,
-    plan: chat?.run?.stopping ? undefined : chat?.run?.plan,
-    tools: chat?.run?.stopping ? undefined : chat?.run?.tools,
+    ...(chat?.run?.stopping ? undefined : chat?.run?.progress),
     loading: Boolean(chat?.run),
     loadingMessages: history.loading,
     historyFailed: history.params[0] === session_id && Boolean(history.error),

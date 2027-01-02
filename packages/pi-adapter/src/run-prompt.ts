@@ -1,12 +1,13 @@
 import { contentText } from '@earendil-works/pi-ai';
 import type { AgentSession, SessionStats } from '@earendil-works/pi-coding-agent';
-import type { MemoryChange, PlanStep } from '@yt-agent/types';
+import type { ExecutionStatus, MemoryChange, PlanStep } from '@yt-agent/types';
 import { planTool } from './tools/plan.js';
 import { preparePrompt } from './prompts/attachments.js';
 import type { TurnSandbox } from './sandbox/fc.js';
 import { withPiSession, type PiSessionOptions, type PiSessionSnapshot } from './session.js';
 
 interface PromptOptions extends PiSessionOptions {
+  onCompaction?: (status: ExecutionStatus) => void;
   onPlan?: (plan: PlanStep[]) => void;
   onTextDelta?: (delta: string) => void;
 }
@@ -71,16 +72,27 @@ async function sendPrompt(session: AgentSession, prompt: string, options: Prompt
   return reply;
 }
 
-/** 只转发正文、计划和工具状态。已有交付报表时，等 Pi 用成品预览替换模型正文后再一次性发送。 */
-function subscribe(session: AgentSession, { signal, onTextDelta, onTool, onPlan }: PromptOptions, turn?: TurnSandbox) {
-  if (!onTextDelta && !onTool && !onPlan) return;
+/** 只转发正文和执行进度，不公开压缩摘要。已有交付报表时，等 Pi 用成品预览替换模型正文后再一次性发送。 */
+function subscribe(
+  session: AgentSession,
+  { signal, onTextDelta, onTool, onPlan, onCompaction }: PromptOptions,
+  turn?: TurnSandbox,
+) {
+  if (!onTextDelta && !onTool && !onPlan && !onCompaction) return;
 
   let retry = 0;
   return session.subscribe((event) => {
-    if (signal?.aborted) return;
+    // 停止生成时 Pi 仍会发出压缩结束事件，以它为准收起运行状态。
+    if (signal?.aborted && event.type !== 'compaction_end') return;
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
       if (update.type === 'text_delta' && update.delta && !turn?.reports.length) onTextDelta?.(update.delta);
+      return;
+    }
+    if (event.type === 'compaction_start' || event.type === 'compaction_end') {
+      if (event.reason === 'manual') return;
+      if (event.type === 'compaction_start') onCompaction?.('running');
+      else onCompaction?.(event.aborted ? 'cancelled' : event.result ? 'completed' : 'failed');
       return;
     }
     if (event.type === 'auto_retry_start' || event.type === 'auto_retry_end') {

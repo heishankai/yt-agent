@@ -1,11 +1,38 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useInterval } from 'ahooks';
 import { HistoryOutlined, ExclamationCircleOutlined, GlobalOutlined, LoadingOutlined } from '@ant-design/icons';
-import { Think, ThoughtChain } from '@ant-design/x';
+import { Bubble, Think, ThoughtChain } from '@ant-design/x';
 import { theme, Typography } from 'antd';
-import type { ToolProgress, TurnExecution } from '@yt-agent/types';
+import type { ExecutionStatus, ToolProgress, TurnExecution } from '@yt-agent/types';
 import { PlanSteps, planCount } from './ChatPlan';
 import { ThinkingStatus, ExecutionToggle } from '../styled';
+
+const compactionLabels = {
+  running: '正在压缩上下文…',
+  completed: '上下文已压缩',
+  cancelled: '上下文压缩已停止',
+  failed: '上下文压缩失败',
+};
+
+export const CompactionNotice = memo(function CompactionNotice({ status }: { status: ExecutionStatus }) {
+  const { token } = theme.useToken();
+  const running = status === 'running';
+  return (
+    <Bubble.Divider
+      dividerProps={{ plain: true, style: { marginBlock: token.marginXS } }}
+      content={
+        <ThoughtChain.Item
+          role="status"
+          variant="text"
+          title={compactionLabels[status]}
+          blink={running}
+          icon={running ? <LoadingOutlined /> : status === 'failed' && <ExclamationCircleOutlined />}
+          style={{ color: status === 'failed' ? token.colorWarningText : token.colorTextSecondary, padding: 0 }}
+        />
+      }
+    />
+  );
+});
 
 const toolStatus = {
   running: (label: string) => ({ status: 'loading', title: `正在${label}…`, blink: true }) as const,

@@ -103,6 +103,7 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
     buffer ??= { attempt, seq: seq++, delta: '' };
     if (typeof update === 'string') buffer.delta += update;
     else if ('plan' in update) buffer.plan = update.plan;
+    else if ('compaction' in update) buffer.compaction = update.compaction;
     else (buffer.tools ??= []).push(update);
 
     if (buffer.delta.length > MAX_BUFFER_CHARS || (buffer.tools?.length ?? 0) > MAX_BUFFER_TOOLS) {
@@ -112,7 +113,7 @@ export function createReplyStream(attempt: number, publish: (packet: ReplyDelta)
       return;
     }
 
-    if (buffer.seq === 0 || buffer.tools || buffer.plan || buffer.delta.length >= BATCH_CHARS) void flush();
+    if (buffer.seq === 0 || typeof update !== 'string' || buffer.delta.length >= BATCH_CHARS) void flush();
     else timer ??= setTimeout(flush, BATCH_MS);
   }
 

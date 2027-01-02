@@ -150,3 +150,26 @@ test('计划快照去重，慢连接只发最新版本，取消后保留真实�
     ],
   );
 });
+
+test('压缩状态独立推送并去重，终止后不留下运行中的标记', async () => {
+  const { trackExecution } = require('../dist/execution.js');
+  const sent = [];
+  const stream = createReplyStream(1, async (packet) => sent.push(packet));
+  const trace = trackExecution(stream.write);
+  trace.updateCompaction('running');
+  trace.updateCompaction('running');
+  await stream.flush();
+  trace.updateCompaction('failed');
+  assert.equal(trace.finish('completed').compaction, 'failed');
+  trace.updateCompaction('completed');
+  await stream.flush();
+  assert.deepEqual(sent, [
+    { attempt: 1, seq: 0, delta: '', compaction: 'running' },
+    { attempt: 1, seq: 1, delta: '', compaction: 'failed' },
+  ]);
+  for (const status of ['cancelled', 'failed']) {
+    const interrupted = trackExecution();
+    interrupted.updateCompaction('running');
+    assert.equal(interrupted.finish(status).compaction, status);
+  }
+});

@@ -1,4 +1,4 @@
-import type { PlanStep, ToolProgress } from '@yt-agent/types';
+import type { ReplyProgress, ToolProgress } from '@yt-agent/types';
 import { getSessionMessages, type SessionMessage } from './sessions';
 import { getJobStatus, openReplyStream } from './jobs';
 import { attachmentCards } from './attachments';
@@ -35,22 +35,23 @@ export async function readMessages(id: string) {
 }
 
 /**
- * 接收正文、计划和工具进度，连接中断时只查询原任务。
+ * 接收正文和执行进度，连接中断时只查询原任务。
  * @param id 会话 ID。
  * @param job_id 本轮任务 ID。
  * @param signal 停止接收信号。
- * @param preview 更新累计正文，工具状态和计划只在有变化时传递。
+ * @param preview 更新累计正文，进度快照只在变化时传递。
  */
 export function watchReply(
   id: string,
   job_id: string,
   signal: AbortSignal,
-  preview: (text: string, tools?: ToolProgress[], plan?: PlanStep[]) => void,
+  preview: (text: string, progress?: ReplyProgress) => void,
 ) {
   return new Promise<void | Error>((resolve, reject) => {
     const calls = new Map<string, ToolProgress>();
     let source: EventSource | undefined;
     let timer: number | undefined;
+    let progress: ReplyProgress = {};
     let text = '';
     let closed = false;
 
@@ -97,7 +98,7 @@ export function watchReply(
       if (closed || !source) return;
       source.close();
       source = undefined;
-      preview(text, [], []);
+      preview(text, {});
       void poll();
     }
 
@@ -117,14 +118,21 @@ export function watchReply(
         if (event.type === 'reset') {
           text = '';
           calls.clear();
-          return preview(text, [], []);
+          progress = {};
+          return preview(text, progress);
         }
-        const { delta, tools, state, plan } = JSON.parse(event.data);
+        const { delta, tools, state, plan, compaction } = JSON.parse(event.data);
         if (event.type === 'delta' && typeof delta === 'string') {
           text += delta;
-          // 按调用 ID 原位更新，同一工具并行调用时各自独立。
-          for (const tool of tools ?? []) calls.set(tool.tool_call_id, tool);
-          return preview(text, tools ? [...calls.values()] : undefined, plan);
+          if (!tools && !plan && !compaction) return preview(text);
+          progress = { ...progress };
+          if (tools) {
+            for (const tool of tools) calls.set(tool.tool_call_id, tool);
+            progress.tools = [...calls.values()];
+          }
+          if (plan) progress.plan = plan;
+          if (compaction) progress.compaction = compaction;
+          return preview(text, progress);
         }
         if (terminalStates.has(state)) return finish();
         if (state === 'failed' || !state) fallback();
