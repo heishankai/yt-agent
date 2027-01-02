@@ -1,7 +1,8 @@
 import { useEffect, useRef, type ComponentRef } from 'react';
 import { BorderBeam, Button, Dropdown, Flex, Tag, message } from 'antd';
 import { DownOutlined, LinkOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import { Attachments, Sender } from '@ant-design/x';
+import { Actions, Attachments, Sender } from '@ant-design/x';
+import ChatUsage from './ChatUsage';
 import { ChatInput } from '../styled';
 import { acceptedFiles, attachmentError, supportedFiles } from '@/services/attachments';
 
@@ -116,14 +117,23 @@ export default function ChatSender({ chat }: ChatSenderProps) {
         }}
         footer={(_, { components: { SendButton, LoadingButton } }) => (
           <Flex align="center" justify="space-between">
-            {/* 附件入口 */}
-            <Button
-              type="text"
-              aria-label="添加附件"
-              title={supportedFiles}
-              icon={<LinkOutlined />}
-              disabled={attachmentsDisabled}
-              onClick={() => attachmentsRef.current?.select({ multiple: true, accept: acceptedFiles })}
+            <Actions
+              items={[
+                {
+                  key: 'attachments',
+                  actionRender: (
+                    <Button
+                      type="text"
+                      aria-label="添加附件"
+                      title={supportedFiles}
+                      icon={<LinkOutlined />}
+                      disabled={attachmentsDisabled}
+                      onClick={() => attachmentsRef.current?.select({ multiple: true, accept: acceptedFiles })}
+                    />
+                  ),
+                },
+                { key: 'usage', actionRender: <ChatUsage usage={chat.usage} /> },
+              ]}
             />
 
             {/* 模型选择及发送 */}

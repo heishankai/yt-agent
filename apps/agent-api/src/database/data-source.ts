@@ -15,6 +15,7 @@ import {
   MessageReference1798550000000,
   PersonalMemories1798600000000,
   MemoryUndo1798700000000,
+  UsageCompaction1798800000000,
 } from '@yt-agent/database';
 import { databaseOptions } from './options';
 
@@ -38,5 +39,6 @@ export const AppDataSource = new DataSource({
     MessageReference1798550000000,
     PersonalMemories1798600000000,
     MemoryUndo1798700000000,
+    UsageCompaction1798800000000,
   ],
 });

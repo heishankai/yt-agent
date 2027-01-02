@@ -64,6 +64,7 @@ export interface TurnUsage extends ModelUsage {
   reply_message_id: string | null;
   context_tokens: number | null;
   context_window: number | null;
+  auto_compaction: boolean | null;
   created_at: string;
 }
 

@@ -31,7 +31,7 @@ export async function readMessages(id: string) {
       messages.push({ key: key + '-execution', role: 'assistant', content: '', execution });
     }
   }
-  return { messages, run: rows.at(-1)?.run };
+  return { messages, run: rows.at(-1)?.run, usage: rows.findLast((row) => row.usage)?.usage };
 }
 
 /**

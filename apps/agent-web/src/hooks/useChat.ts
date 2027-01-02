@@ -30,6 +30,7 @@ interface Chat {
   draft: string; // 输入草稿
   attachments?: UploadFile[]; // 本地附件随会话草稿保留，不写入浏览器存储。
   messages: ChatMessage[]; // 消息列表
+  usage?: SessionMessage['usage'];
   run?: ChatRun;
 }
 
@@ -69,7 +70,10 @@ async function followReply(id: string, chat: Chat) {
     signal.throwIfAborted();
     if (failure) showError(failure);
     const history = await readMessages(id);
-    if (!signal.aborted) chat.messages = history.messages;
+    if (!signal.aborted) {
+      chat.messages = history.messages;
+      chat.usage = history.usage;
+    }
   } catch (error) {
     if (!signal.aborted) showError(error);
   } finally {
@@ -122,12 +126,13 @@ export default function useChat() {
 
   const history = useRequest(readMessages, {
     manual: true,
-    onSuccess({ messages, run }, [id]) {
+    onSuccess({ messages, run, usage }, [id]) {
       chats[id] = {
         reference: chats[id]?.reference,
         draft: chats[id]?.draft ?? '',
         attachments: chats[id]?.attachments,
         messages,
+        usage,
       };
       if (run) {
         updateModels({ [id]: run.provider });
@@ -268,6 +273,7 @@ export default function useChat() {
     },
     prompt: chat?.draft ?? '',
     messages: chat?.messages ?? [],
+    usage: chat?.usage,
     streaming_key: chat?.run?.key,
     plan: chat?.run?.stopping ? undefined : chat?.run?.plan,
     tools: chat?.run?.stopping ? undefined : chat?.run?.tools,

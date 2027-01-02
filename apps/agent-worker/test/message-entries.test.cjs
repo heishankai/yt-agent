@@ -274,6 +274,7 @@ test('重复提问和重试准确关联节点，按轮记录用量，缓存与�
     assert.equal(row.provider, 'qwen');
     assert.equal(row.model_id, 'local-test');
     assert.equal(row.context_window, 128000);
+    assert.equal(row.auto_compaction, true);
     assert.equal(row.input_tokens, 70);
     assert.equal(row.output_tokens, 30);
     assert.equal(row.cache_read_tokens, 25);

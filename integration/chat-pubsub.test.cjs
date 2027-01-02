@@ -203,6 +203,13 @@ test('跨会话拒绝订阅，断线重连补齐已生成的正文并继续接�
         [42, 42],
       );
       assert.equal(total.total_tokens, 84);
+      const latest = (await (await get(base + '/' + chat.id + '/messages')).json()).data;
+      assert.deepEqual(
+        latest.filter((m) => m.usage).map((m) => m.id),
+        [turns.at(-1).reply_message_id],
+      );
+      assert.equal(latest.at(-1).usage.total_tokens, 42);
+      assert.equal(latest.at(-1).usage.auto_compaction, true);
       const usage = (await (await get(base + '/usage')).json()).data;
       assert.deepEqual(usage.total, total);
       assert.deepEqual(usage.models, [{ ...total, provider: 'qwen', model_id: 'local-test' }]);

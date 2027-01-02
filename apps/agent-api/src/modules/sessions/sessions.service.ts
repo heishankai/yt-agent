@@ -32,6 +32,9 @@ import { JobsService } from '../jobs/jobs.service';
 
 type SessionOwner = Pick<AgentSession, 'tenant_id' | 'principal_id'>;
 
+const usageFields = `reply_message_id, provider, model_id, input_tokens, output_tokens,
+  cache_read_tokens, cache_write_tokens, total_tokens, context_tokens, context_window, auto_compaction, created_at`;
+
 function totalUsage(rows: TokenUsage[]): TokenUsage {
   const total = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 0 };
   for (const row of rows) {
@@ -119,8 +122,7 @@ export class SessionsService {
   async sessionUsage(session_id: string, owner: SessionOwner) {
     await this.getById(session_id, owner);
     const turns = await this.sessions.query<TurnUsage[]>(
-      `SELECT reply_message_id, provider, model_id, input_tokens, output_tokens,
-              cache_read_tokens, cache_write_tokens, total_tokens, context_tokens, context_window, created_at
+      `SELECT ${usageFields}
        FROM agent.token_usage WHERE session_id = $1 AND tenant_id = $2 AND principal_id = $3
        ORDER BY created_at, reply_message_id`,
       [session_id, owner.tenant_id, owner.principal_id],
@@ -233,10 +235,10 @@ export class SessionsService {
 
   async listMessages(session_id: string, owner: SessionOwner) {
     const session = await this.getById(session_id, owner);
-    // 历史列表只读取文件信息，图片按需加载。
+    // 借用会话时间索引，只带回最近一轮的用量，不逐条查询历史用量。
     const load = () =>
-      this.messages.query<(AgentMessage & { attachments: MessageAttachment[] })[]>(
-        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.created_at,
+      this.messages.query<(AgentMessage & { attachments: MessageAttachment[]; usage: TurnUsage | null })[]>(
+        `SELECT m.id, m.session_id, m.role, m.content, m.pi_entry_id, m.created_at, row_to_json(u) AS usage,
           CASE WHEN m.execution ? 'memory_event' AND NOT EXISTS (
             SELECT 1 FROM agent.memories a WHERE a.id=(m.execution->'memory_event'->>'id')::uuid
               AND a.tenant_id=$2 AND a.principal_id=$3
@@ -244,7 +246,13 @@ export class SessionsService {
           (SELECT name FROM agent.message_attachments WHERE id=m.reference_id AND session_id=m.session_id) AS reference_name,
           ARRAY(SELECT json_build_object('id', a.id, 'name', a.name, 'mime_type', a.mime_type, 'size', a.size)
                 FROM agent.message_attachments a WHERE a.message_id = m.id ORDER BY a.position) AS attachments
-       FROM agent.messages m WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,
+       FROM agent.messages m
+       LEFT JOIN (
+         SELECT ${usageFields} FROM agent.token_usage
+         WHERE session_id=$1 AND tenant_id=$2 AND principal_id=$3
+         ORDER BY created_at DESC LIMIT 1
+       ) u ON u.reply_message_id=m.id
+       WHERE m.session_id = $1 ORDER BY m.created_at, m.id`,
         [session.id, owner.tenant_id, owner.principal_id],
       );
     const messages = await load();

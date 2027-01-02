@@ -18,6 +18,7 @@ export { TrackMessageBranch1797230165186 } from './migrations/1797230165186-Trac
 
 export { LinearChatSessions1797296400000 } from './migrations/1797296400000-LinearChatSessions';
 export { ChatRunLease1797350677000 } from './migrations/1797350677000-ChatRunLease';
+export { UsageCompaction1798800000000 } from './migrations/1798800000000-UsageCompaction';
 export { TokenUsage1798100000000 } from './migrations/1798100000000-TokenUsage';
 export { MessageAttachments1798200000000 } from './migrations/1798200000000-MessageAttachments';
 export { OssAttachments1798210000000 } from './migrations/1798210000000-OssAttachments';

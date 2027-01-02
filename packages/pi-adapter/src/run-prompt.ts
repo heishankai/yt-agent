@@ -157,6 +157,7 @@ function readUsage(session: AgentSession, before: SessionStats['tokens'], model_
     output_tokens: tokens.output - before.output,
     cache_read_tokens: tokens.cacheRead - before.cacheRead,
     cache_write_tokens: tokens.cacheWrite - before.cacheWrite,
+    auto_compaction: session.autoCompactionEnabled,
     context_tokens: contextUsage?.tokens ?? null,
     context_window: contextUsage?.contextWindow ?? null,
   };

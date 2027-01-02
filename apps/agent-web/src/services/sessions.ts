@@ -7,6 +7,7 @@ import type {
   ModelProvider,
   MessageAttachment,
   TurnExecution,
+  TurnUsage,
 } from '@yt-agent/types';
 
 export async function getChatModels(): Promise<ChatModel[]> {
@@ -52,6 +53,7 @@ export async function createSession(): Promise<SessionItem> {
 }
 
 export interface SessionMessage {
+  usage?: TurnUsage | null;
   execution?: TurnExecution | null;
   reference_name?: string | null;
   attachments?: MessageAttachment[];
